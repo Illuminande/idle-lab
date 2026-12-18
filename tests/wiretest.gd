@@ -2,14 +2,53 @@ extends SceneTree
 ## Dev-only: drives the wiring prototype with fake touches, checks the results,
 ## and saves screenshots. Run off-screen: see tools/test.cmd.
 
+const Save = preload("res://scripts/save.gd")
+const Lab = preload("res://scripts/lab.gd")
+const DIR := "user://uitest/"  # never the real save
 var main
 var fails := 0
 
 
 func _initialize() -> void:
-	main = load("res://main.tscn").instantiate()
-	root.add_child(main)
+	DirAccess.make_dir_recursive_absolute(DIR)
+	Save.erase(DIR + "lab.json")
+	_boot()
 	_run.call_deferred()
+
+
+func _boot() -> void:
+	main = load("res://main.tscn").instantiate()
+	main.save_dir = DIR
+	root.add_child(main)
+
+
+## Taps a panel button the way a finger would: wherever the last draw put it.
+func press(act: String, arg = null) -> bool:
+	main.queue_redraw()
+	await process_frame
+	await process_frame
+	for h in main.panels.hits:
+		if h.act == act and h.arg == arg:
+			tap(h.rect.get_center())
+			return true
+	print("FAIL no button %s %s" % [act, arg])
+	fails += 1
+	return false
+
+
+func finger(idx: int, p: Vector2, down: bool) -> void:
+	var e := InputEventScreenTouch.new()
+	e.index = idx
+	e.position = p
+	e.pressed = down
+	main._input(e)
+
+
+func slide(idx: int, p: Vector2) -> void:
+	var e := InputEventScreenDrag.new()
+	e.index = idx
+	e.position = p
+	main._input(e)
 
 
 func check(ok: bool, what: String) -> void:
@@ -42,7 +81,7 @@ func tap(p: Vector2) -> void:
 
 
 func scr(n) -> Vector2:
-	return n.pos - main.cam
+	return main.screen(n.pos)
 
 
 func shot(path: String) -> void:
@@ -61,8 +100,8 @@ func _run() -> void:
 	var v2 = lab.nodes[1]
 	var f = lab.nodes[2]
 	var u = lab.nodes[3]
-	var out_of := func(n): return scr(n) + Vector2(NS.x, NS.y * 0.5)
-	var mid_of := func(n): return scr(n) + NS * 0.5
+	var out_of := func(n): return main.screen(n.pos + Vector2(NS.x, NS.y * 0.5))
+	var mid_of := func(n): return main.screen(n.pos + NS * 0.5)
 	var out_dir: String = OS.get_cmdline_user_args()[0] if OS.get_cmdline_user_args().size() > 0 else ""
 
 	if out_dir != "":
@@ -101,27 +140,32 @@ func _run() -> void:
 
 	# power panel: open from the strip, move cells, refuse when none are spare
 	tap(Vector2(100, main.top - 40))
-	check(main.sheet_open, "power panel opens")
+	check(main.panels.open == "power", "power panel opens")
 	while lab.power_spare() > 0:
-		tap(main.power_button(0, 1).get_center())
+		if not await press("power", ["mining", 1]):
+			break
 	check(lab.power_speed("mining") > 1.0, "mining overclocked to %.2f" % lab.power_speed("mining"))
 	var cell0: int = lab.cells.uploading
-	tap(main.power_button(2, 1).get_center())
+	await press("power", ["uploading", 1])
 	check(lab.cells.uploading == cell0, "no spare power refused (%s)" % main.toast)
 	if out_dir != "":
 		await shot(out_dir + "/02b_power.png")
-	tap(main.power_button(0, -1).get_center())
+	await press("power", ["mining", -1])
 	check(lab.power_spare() == 1, "took a cell back")
 	for i in 5:
-		tap(main.power_button(2, -1).get_center())
+		await press("power", ["uploading", -1])
 	check(lab.cells.uploading == 0, "cells never go below zero")
 	var c1: float = lab.credits
 	for i in 100:
 		main._process(0.05)
 	check(lab.credits == c1, "an unpowered uplink earns nothing")
-	tap(main.power_button(2, 1).get_center())
-	tap(Vector2(360, main.vs.y - 300))
-	check(not main.sheet_open, "tapping outside closes the panel")
+	await press("power", ["uploading", 1])
+	lab.credits = 25000.0
+	var pw0: int = lab.power_total()
+	await press("cell")
+	check(lab.power_total() == pw0 + 1 and lab.credits < 10000, "bought a power cell")
+	tap(Vector2(360, main.vs.y - main.tray - 20))
+	check(main.panels.open == "", "tapping outside closes the panel")
 
 	# buy a vein from the tray, then wire it into the forge
 	lab.credits = max(lab.credits, 200)
@@ -137,7 +181,7 @@ func _run() -> void:
 		if main.node_at(q) == null and main.port_at(q) == null and main.in_port_at(q) == null:
 			spot = q
 			break
-	tap(spot - main.cam)
+	tap(main.screen(spot))
 	check(lab.links.size() == 2, "tapping a wire cuts it (%s)" % main.toast)
 
 	# pan the board
@@ -158,5 +202,140 @@ func _run() -> void:
 		main._process(0.05)
 	if out_dir != "":
 		await shot(out_dir + "/03_final.png")
+
+	# pinch zoom keeps the point between the fingers still
+	var mid := Vector2(360, 1000)
+	var w0: Vector2 = main.world(mid)
+	finger(0, mid - Vector2(0, 200), true)
+	finger(1, mid + Vector2(0, 200), true)
+	slide(0, mid - Vector2(0, 100))
+	slide(1, mid + Vector2(0, 100))
+	check(absf(main.zoom - 0.5) < 0.01 and main.world(mid).distance_to(w0) < 3.0, "pinched to %.2f" % main.zoom)
+	finger(1, mid, false)
+	var cam1: Vector2 = main.cam
+	slide(0, mid + Vector2(0, 200))
+	check(main.cam == cam1, "the finger left over doesn't pan")
+	finger(0, mid, false)
+	var w1: Vector2 = u.pos
+	drag(mid_of.call(u) , mid_of.call(u) + Vector2(50, 0))
+	check(absf(u.pos.x - w1.x - 100) < 21, "dragging works while zoomed out")
+	tap(main.fit_button().get_center())
+	var all_in := true
+	for n in lab.nodes:
+		all_in = all_in and main.screen(n.pos).y > main.top and main.screen(n.pos + NS).y < main.vs.y - main.tray
+	check(all_in, "fit shows every machine")
+
+	# save, close, reopen three hours later
+	main.save_game()
+	var d: Dictionary = Save.read(DIR + "lab.json")
+	var before_c: float = lab.credits
+	var before_links: int = lab.links.size()
+	main.queue_free()
+	await process_frame
+	var f2 := FileAccess.open(DIR + "lab.json", FileAccess.WRITE)
+	d.saved_at = d.saved_at - 3 * 3600.0
+	f2.store_string(JSON.stringify(d))
+	f2.close()
+	_boot()
+	await process_frame
+	lab = main.lab
+	check(lab.links.size() == before_links and lab.credits > before_c + 10000, "reopened with %.0f more credits" % (lab.credits - before_c))
+	check(main.panels.open == "away", "welcome back card shows")
+	if out_dir != "":
+		await shot(out_dir + "/04_away.png")
+	await press("close")
+	check(main.panels.open == "", "welcome card closes")
+
+	# the phone put to sleep and woken
+	var c2: float = lab.credits
+	main._notification(Node.NOTIFICATION_APPLICATION_PAUSED)
+	main.paused_at -= 600.0
+	main._notification(Node.NOTIFICATION_APPLICATION_RESUMED)
+	check(lab.credits > c2, "waking the phone pays for the time asleep")
+	main.panels.open = ""
+
+	# tech: buy one, refuse one
+	tap(main.nav_rect(1).get_center())
+	lab.credits = 1.0e6
+	await press("pick", "veins1")
+	await press("research", "veins1")
+	check(lab.techs.has("veins1"), "researched Deep Veins at mining %d" % lab.level("mining"))
+	await press("pick", "chorus")
+	if out_dir != "":
+		await shot(out_dir + "/05_tech.png")
+	await press("research", "chorus")
+	check(not lab.techs.has("chorus"), "locked tech refused (%s)" % main.toast)
+
+	# test mode leaves the real lab alone
+	tap(main.nav_rect(3).get_center())
+	var real_c: float = lab.credits
+	var real_xp: float = lab.xp.mining
+	await press("test_on")
+	check(main.testing and main.lab != lab, "test run uses a copy")
+	await press("jump", 2592000.0)
+	await press("speed", 10000)
+	for i in 20:
+		main._process(0.05)
+	check(main.lab.played > 2592000.0 + 9000, "test clock at %s" % main.dur(main.lab.played))
+	if out_dir != "":
+		await shot(out_dir + "/06_test.png")
+	await press("test_off")
+	check(not main.testing and absf(main.lab.xp.mining - real_xp) < 200 and absf(main.lab.credits - real_c) < 5000, "the real lab came back unchanged")
+	lab = main.lab
+
+	# relics
+	main.panels.open = ""
+	tap(main.nav_rect(2).get_center())
+	lab.relics = {"prism": true, "fuse": true}
+	await press("relic", "prism")
+	check(lab.using("prism"), "slotted the prism")
+	await press("relic", "fuse")
+	check(lab.slotted == ["fuse"], "one slot swaps")
+	if out_dir != "":
+		await shot(out_dir + "/07_relics.png")
+
+	# a big late-game lab
+	main.panels.open = ""
+	for k in Lab.TECHS:
+		lab.techs[k] = true
+	for k in lab.xp:
+		lab._gain_xp(k, 4.0e8)
+	lab.credits = 1.0e12
+	for i in 28:
+		main._buy("vein")
+	for i in 14:
+		main._buy("forge")
+	for i in 8:
+		main._buy("uplink")
+	var over := 0
+	for a in lab.nodes:
+		for b2 in lab.nodes:
+			if a.id < b2.id and Rect2(a.pos, NS).intersects(Rect2(b2.pos, NS)):
+				over += 1
+	check(over == 0, "%d machines placed without overlapping" % lab.nodes.size())
+	for a in lab.nodes:
+		for b2 in lab.nodes:
+			if lab.can_link(a, b2) == "":
+				lab.link(a, b2)
+	for k in lab.cells:
+		while lab.power_speed(k) < 1.0 and lab.shift_power(k, 1) == "":
+			pass
+	main.fit()
+	main.toast_t = 0.0
+	var t0 := Time.get_ticks_usec()
+	for i in 200:
+		main._process(0.016)
+	print("INFO big lab logic: %.2f ms a frame" % ((Time.get_ticks_usec() - t0) / 200000.0))
+	main.toast_t = 0.0
+	if out_dir != "":
+		await shot(out_dir + "/08_big.png")
+
+	# erase needs two taps
+	tap(main.nav_rect(3).get_center())
+	await press("reset")
+	check(main.lab.nodes.size() > 10, "one tap doesn't erase")
+	await press("reset")
+	check(main.lab.nodes.size() == 4 and main.lab.credits == 0, "second tap starts over")
+	Save.erase(DIR + "lab.json")
 	print("DONE fails=%d" % fails)
 	quit(1 if fails else 0)

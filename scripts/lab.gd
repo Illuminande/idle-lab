@@ -1,39 +1,83 @@
 extends RefCounted
-## Pure lab logic: machines, wires and the goods flowing between them. No drawing here,
+## Pure lab logic: machines, wires, skills, power, tech and relics. No drawing here,
 ## so the balance sim and tests can run it without a screen.
+##
+## Time moves two ways: step() animates every packet, advance() jumps ahead using the
+## steady flow rates (offline gains, test speed-up, the year sim).
 
 const KINDS := {
 	"vein": {"name": "Data Vein", "in": "", "out": "data", "cost": 15.0, "skill": "mining",
 		"info": "Mines 1 data every second."},
 	"forge": {"name": "Chip Forge", "in": "data", "out": "chip", "cost": 40.0, "skill": "forging",
-		"info": "Turns 2 data into 1 chip every 2s. Wire 2+ veins in for Resonance: 1.5x speed."},
+		"info": "Turns 2 data into 1 chip every 2s. Wire 2+ veins in for Resonance."},
 	"uplink": {"name": "Uplink", "in": "chip", "out": "", "cost": 60.0, "skill": "uploading",
-		"info": "Uploads 1 chip a second for 10 credits. Wire 2+ forges in for Resonance: 2x credits."},
+		"info": "Uploads 1 chip a second for credits. Wire 2+ forges in for Resonance."},
 }
 ## One entry per skill. Adding a skill means adding it here plus a machine that uses it.
 const SKILLS := {
 	"mining": {"name": "Mining", "kind": "vein", "xp": 1.0},
-	"forging": {"name": "Forging", "kind": "forge", "xp": 2.5},
-	"uploading": {"name": "Uploading", "kind": "uplink", "xp": 2.5},
+	"forging": {"name": "Forging", "kind": "forge", "xp": 2.0},
+	"uploading": {"name": "Uploading", "kind": "uplink", "xp": 2.4},
 }
+## Three branches of three. Each needs the one before it, a skill level and credits.
+const TECHS := {
+	"veins1": {"name": "Deep Veins", "skill": "mining", "lv": 10, "cost": 2.0e3, "needs": "",
+		"info": "Data Veins mine 25% faster."},
+	"taps": {"name": "Triple Taps", "skill": "mining", "lv": 35, "cost": 4.0e5, "needs": "veins1",
+		"info": "Every machine can have 3 wires out instead of 2. Time to rewire."},
+	"veins2": {"name": "Core Drill", "skill": "mining", "lv": 75, "cost": 4.0e8, "needs": "taps",
+		"info": "Data Veins mine another 50% faster."},
+	"forge1": {"name": "Cool Anvils", "skill": "forging", "lv": 10, "cost": 3.0e3, "needs": "",
+		"info": "Chip Forges work 25% faster."},
+	"chorus": {"name": "Chorus", "skill": "forging", "lv": 35, "cost": 6.0e5, "needs": "forge1",
+		"info": "New wiring combo: 4 sources into one machine. Forges run 2.5x, uplinks pay 3x."},
+	"forge2": {"name": "Nano Molds", "skill": "forging", "lv": 75, "cost": 6.0e8, "needs": "chorus",
+		"info": "Chip Forges work another 50% faster."},
+	"band": {"name": "Wide Band", "skill": "uploading", "lv": 10, "cost": 4.0e3, "needs": "",
+		"info": "Chips sell for 25% more."},
+	"core": {"name": "Power Core", "skill": "uploading", "lv": 35, "cost": 8.0e5, "needs": "band",
+		"info": "5 more power cells to share out."},
+	"golden": {"name": "Golden Signal", "skill": "uploading", "lv": 75, "cost": 8.0e8, "needs": "core",
+		"info": "Chips sell for double."},
+}
+## Found once each, while that skill works. "one_in" is the chance per item made.
+const RELICS := {
+	"antenna": {"name": "Old Antenna", "skill": "uploading", "one_in": 6.0e5,
+		"info": "Skill link: uploading also trains Mining and Forging, for 20% of the XP."},
+	"prism": {"name": "Cracked Prism", "skill": "mining", "one_in": 3.0e7,
+		"info": "Resonance and Chorus make forges run 0.5x faster still."},
+	"ember": {"name": "Ember Core", "skill": "forging", "one_in": 5.0e7,
+		"info": "Overclocking gives full gain instead of half."},
+	"fuse": {"name": "Lucky Fuse", "skill": "mining", "one_in": 5.0e8,
+		"info": "8 more power cells to share out."},
+}
+const ITEM_NAME := {"data": "Data", "chip": "Chips"}
+
 const MAX_LV := 99
 const XP_BASE := 80.0        # xp from level 1 to 2
-const XP_GROWTH := 1.17      # each level needs this much more than the last
+const XP_EARLY := 1.25       # each level needs this much more than the last...
+const XP_LATE := 1.128       # ...and this much once past XP_TURN, for a steadier long haul
+const XP_TURN := 30
 const LV_SPEED := 0.01       # machines of a skill run 1% faster per level
 const POWER_START := 5
 const POWER_EVERY := 6       # +1 power cell per this many levels gained, all skills together
+const CELL_COST := 2.0e4     # the first bought cell; each one after costs more
+const CELL_GROWTH := 1.7
 const OVERCLOCK_EFF := 0.5   # cells past one per machine count for half
 const MAX_POWER_SPEED := 2.0
-const ITEM_NAME := {"data": "Data", "chip": "Chips"}
+const SLOT2_LEVELS := 120    # total level that opens the second relic slot
+
 const VEIN_TIME := 1.0
 const FORGE_TIME := 2.0
 const UPLINK_TIME := 1.0
 const FORGE_NEED := 2
 const CHIP_VALUE := 10.0
 const BUF_CAP := 12
+const IN_MAX := 4
 const PACKET_SPEED := 340.0
 const COST_GROWTH := 2.0
 const SCRAP_REFUND := 0.5
+const OFFLINE_CAP := 86400.0
 const NODE_SIZE := Vector2(250, 128)
 
 var nodes: Array = []    # {id, kind, pos, buf, prog, rr}
@@ -41,20 +85,30 @@ var links: Array = []    # {id, a, b}
 var packets: Array = []  # {link, to, t, len, item}
 var xp := {}             # skill -> total xp
 var cells := {}          # skill -> power cells assigned
+var cells_bought := 0
+var techs := {}          # tech id -> true
+var relics := {}         # relic id -> true once found
+var slotted: Array = []  # relic ids in use
 var credits := 0.0
-var rate := 0.0
+var rate := 0.0          # credits per second at the current wiring
+var played := 0.0        # seconds of lab time, offline included
 var bought := {"vein": 0, "forge": 0, "uplink": 0}
 var events: Array = []   # for the view, cleared by it
+var rng := RandomNumberGenerator.new()
+var _lv := {}
 var _by_id := {}
 var _next_id := 1
-var _rate_acc := 0.0
 var _rate_t := 0.0
+
+static var _xp_table := PackedFloat64Array()
 
 
 func _init() -> void:
+	rng.randomize()
 	for k in SKILLS:
 		xp[k] = 0.0
 		cells[k] = 0
+		_lv[k] = 1
 
 
 ## The opening lab: one of everything, unwired, with one spare power cell.
@@ -76,12 +130,6 @@ func add_node(kind: String, pos: Vector2) -> Dictionary:
 	return n
 
 
-## "a Data Vein", "an Uplink".
-static func a_name(kind: String) -> String:
-	var nm: String = KINDS[kind].name
-	return ("an " if nm[0] in "AEIOU" else "a ") + nm
-
-
 func node_by_id(id: int):
 	return _by_id.get(id)
 
@@ -97,14 +145,24 @@ func count(kind: String) -> int:
 # ---------------- skills ----------------
 
 static func xp_for(lv: int) -> float:
-	return round(XP_BASE * (pow(XP_GROWTH, lv - 1) - 1.0) / (XP_GROWTH - 1.0))
+	if _xp_table.is_empty():
+		_xp_table.resize(MAX_LV + 1)
+		var need := XP_BASE
+		for i in range(2, MAX_LV + 1):
+			_xp_table[i] = _xp_table[i - 1] + round(need)
+			need *= XP_EARLY if i <= XP_TURN else XP_LATE
+	return _xp_table[clampi(lv, 1, MAX_LV)]
 
 
 func level(skill: String) -> int:
-	var lv := 1
-	while lv < MAX_LV and xp[skill] >= xp_for(lv + 1):
-		lv += 1
-	return lv
+	return _lv[skill]
+
+
+func total_level() -> int:
+	var t := 0
+	for k in _lv:
+		t += _lv[k]
+	return t
 
 
 ## How far into the current level, 0..1.
@@ -115,26 +173,104 @@ func level_progress(skill: String) -> float:
 	return clampf((xp[skill] - xp_for(lv)) / (xp_for(lv + 1) - xp_for(lv)), 0.0, 1.0)
 
 
+func _relevel(skill: String) -> void:
+	while _lv[skill] < MAX_LV and xp[skill] >= xp_for(_lv[skill] + 1):
+		_lv[skill] += 1
+
+
 func _gain_xp(skill: String, amount: float) -> void:
-	var lv := level(skill)
-	var p0 := power_total()
 	xp[skill] += amount
-	if xp[skill] >= xp_for(lv + 1) and lv < MAX_LV:
-		events.append({"k": "level", "skill": skill, "lv": level(skill), "power": power_total() - p0})
+	if _lv[skill] < MAX_LV and xp[skill] >= xp_for(_lv[skill] + 1):
+		var p0 := power_total()
+		var s0 := slot_count()
+		_relevel(skill)
+		events.append({"k": "level", "skill": skill, "lv": _lv[skill], "power": power_total() - p0, "slot": slot_count() > s0})
+
+
+## Work done by a skill: xp, the skill link relic, and a chance at that skill's relics.
+func _work(skill: String, items: float) -> void:
+	var gain: float = items * SKILLS[skill].xp
+	_gain_xp(skill, gain)
+	if skill == "uploading" and using("antenna"):
+		for k in SKILLS:
+			if k != skill:
+				_gain_xp(k, gain * 0.2)
+	for r in RELICS:
+		if RELICS[r].skill == skill and not relics.has(r):
+			if rng.randf() < 1.0 - exp(-items / RELICS[r].one_in):
+				relics[r] = true
+				events.append({"k": "relic", "id": r})
+
+
+# ---------------- tech and relics ----------------
+
+## "" when the tech can be bought now, otherwise what is missing.
+func tech_block(id: String) -> String:
+	var t: Dictionary = TECHS[id]
+	if techs.has(id):
+		return "Already researched."
+	if t.needs != "" and not techs.has(t.needs):
+		return "Research %s first." % TECHS[t.needs].name
+	if level(t.skill) < t.lv:
+		return "Needs %s level %d." % [SKILLS[t.skill].name, t.lv]
+	if credits < t.cost:
+		return "Not enough credits yet."
+	return ""
+
+
+func research(id: String) -> String:
+	var err := tech_block(id)
+	if err == "":
+		credits -= TECHS[id].cost
+		techs[id] = true
+	return err
+
+
+func slot_count() -> int:
+	return 2 if total_level() >= SLOT2_LEVELS else 1
+
+
+func using(relic: String) -> bool:
+	return slotted.has(relic)
+
+
+## Slots a relic or takes it out. With one slot it swaps. Returns "" or why not.
+func toggle_relic(id: String) -> String:
+	if not relics.has(id):
+		return "You haven't found this one yet."
+	if using(id):
+		slotted.erase(id)
+	else:
+		if slotted.size() >= slot_count():
+			if slot_count() > 1:
+				return "Both slots are full. Take one out first."
+			slotted.clear()
+		slotted.append(id)
+	_trim_power()
+	return ""
 
 
 # ---------------- power ----------------
 
 func _levels_gained() -> int:
-	var gained := 0
-	for k in SKILLS:
-		gained += level(k) - 1
-	return gained
+	return total_level() - SKILLS.size()
 
 
 @warning_ignore("integer_division")
 func power_total() -> int:
-	return POWER_START + _levels_gained() / POWER_EVERY
+	return POWER_START + cells_bought + _levels_gained() / POWER_EVERY + (5 if techs.has("core") else 0) + (8 if using("fuse") else 0)
+
+
+func cell_cost() -> float:
+	return round(CELL_COST * pow(CELL_GROWTH, cells_bought))
+
+
+func buy_cell() -> bool:
+	if credits < cell_cost():
+		return false
+	credits -= cell_cost()
+	cells_bought += 1
+	return true
 
 
 func levels_to_power() -> int:
@@ -148,9 +284,25 @@ func power_spare() -> int:
 	return power_total() - used
 
 
+func _overclock_eff() -> float:
+	return 1.0 if using("ember") else OVERCLOCK_EFF
+
+
 ## The most cells a skill can use before extra ones do nothing.
 func cell_cap(skill: String) -> int:
-	return int(count(SKILLS[skill].kind) * (1.0 + (MAX_POWER_SPEED - 1.0) / OVERCLOCK_EFF))
+	return int(count(SKILLS[skill].kind) * (1.0 + (MAX_POWER_SPEED - 1.0) / _overclock_eff()))
+
+
+## Takes back cells that no longer fit after a relic swap or a scrapped machine.
+func _trim_power() -> void:
+	for k in cells:
+		cells[k] = mini(cells[k], cell_cap(k))
+	while power_spare() < 0:
+		var most := ""
+		for k in cells:
+			if most == "" or cells[k] > cells[most]:
+				most = k
+		cells[most] -= 1
 
 
 ## One cell per machine is full speed; fewer slows the skill, more overclocks it.
@@ -159,11 +311,17 @@ func power_speed(skill: String) -> float:
 	if c == 0:
 		return 0.0
 	var x: float = float(cells[skill]) / c
-	return x if x <= 1.0 else minf(MAX_POWER_SPEED, 1.0 + (x - 1.0) * OVERCLOCK_EFF)
+	return x if x <= 1.0 else minf(MAX_POWER_SPEED, 1.0 + (x - 1.0) * _overclock_eff())
 
 
 func speed(skill: String) -> float:
-	return power_speed(skill) * (1.0 + LV_SPEED * (level(skill) - 1))
+	var m := 1.0
+	match skill:
+		"mining":
+			m = (1.25 if techs.has("veins1") else 1.0) * (1.5 if techs.has("veins2") else 1.0)
+		"forging":
+			m = (1.25 if techs.has("forge1") else 1.0) * (1.5 if techs.has("forge2") else 1.0)
+	return power_speed(skill) * (1.0 + LV_SPEED * (level(skill) - 1)) * m
 
 
 ## Moves one cell in (+1) or out (-1). Returns "" or why it couldn't.
@@ -217,10 +375,11 @@ func scrap(n: Dictionary) -> float:
 		unlink(id)
 	nodes.erase(n)
 	_by_id.erase(n.id)
-	var sk: String = KINDS[n.kind].skill
-	cells[sk] = mini(cells[sk], cell_cap(sk))
+	_trim_power()
 	return refund
 
+
+# ---------------- wires ----------------
 
 func out_port(n: Dictionary) -> Vector2:
 	return n.pos + Vector2(NODE_SIZE.x, NODE_SIZE.y * 0.5)
@@ -230,9 +389,35 @@ func in_port(n: Dictionary) -> Vector2:
 	return n.pos + Vector2(0, NODE_SIZE.y * 0.5)
 
 
+## "a Data Vein", "an Uplink".
+static func a_name(kind: String) -> String:
+	var nm: String = KINDS[kind].name
+	return ("an " if nm[0] in "AEIOU" else "a ") + nm
+
+
+func out_max() -> int:
+	return 3 if techs.has("taps") else 2
+
+
+func outs(n: Dictionary) -> int:
+	var c := 0
+	for l in links:
+		if l.a == n.id:
+			c += 1
+	return c
+
+
+func feeders(n: Dictionary) -> int:
+	var c := 0
+	for l in links:
+		if l.b == n.id:
+			c += 1
+	return c
+
+
 ## Returns "" when the wire is allowed, otherwise the reason it isn't.
 func can_link(a: Dictionary, b: Dictionary) -> String:
-	if a == b:
+	if a.id == b.id:
 		return "A machine can't wire into itself."
 	var out: String = KINDS[a.kind].out
 	var want: String = KINDS[b.kind].in
@@ -245,6 +430,10 @@ func can_link(a: Dictionary, b: Dictionary) -> String:
 	for l in links:
 		if l.a == a.id and l.b == b.id:
 			return "Those are already wired."
+	if outs(a) >= out_max():
+		return "Only %d wires out of each machine. Tap one to cut it." % out_max()
+	if feeders(b) >= IN_MAX:
+		return "Only %d wires into each machine. Tap one to cut it." % IN_MAX
 	return ""
 
 
@@ -271,20 +460,28 @@ func link_by_id(id: int):
 	return null
 
 
-func feeders(n: Dictionary) -> int:
-	var seen := {}
-	for l in links:
-		if l.b == n.id:
-			seen[l.a] = true
-	return seen.size()
+## 0 = nothing, 1 = Resonance (2+ sources), 2 = Chorus (4 sources, needs the tech).
+func combo_tier(n: Dictionary) -> int:
+	var f := feeders(n)
+	if f >= 4 and techs.has("chorus"):
+		return 2
+	return 1 if f >= 2 else 0
 
 
-## Resonance: a machine fed from two or more sources runs hotter. Capped at one step.
 func combo(n: Dictionary) -> float:
-	if feeders(n) < 2:
+	var t := combo_tier(n)
+	if t == 0:
 		return 1.0
-	return 1.5 if n.kind == "forge" else 2.0 if n.kind == "uplink" else 1.0
+	if n.kind == "forge":
+		return (2.5 if t == 2 else 1.5) + (0.5 if using("prism") else 0.0)
+	return 3.0 if t == 2 else 2.0
 
+
+func chip_value(uplink: Dictionary) -> float:
+	return CHIP_VALUE * combo(uplink) * (1.25 if techs.has("band") else 1.0) * (2.0 if techs.has("golden") else 1.0)
+
+
+# ---------------- time, animated ----------------
 
 func _in_flight(target_id: int) -> int:
 	var c := 0
@@ -296,17 +493,15 @@ func _in_flight(target_id: int) -> int:
 
 ## Sends one item down the next wire (round robin) whose end still has room.
 func _emit(n: Dictionary) -> bool:
-	var outs := []
+	var mine := []
 	for l in links:
 		if l.a == n.id:
-			outs.append(l)
-	if outs.is_empty():
-		return false
-	for i in outs.size():
-		var l: Dictionary = outs[(n.rr + i) % outs.size()]
+			mine.append(l)
+	for i in mine.size():
+		var l: Dictionary = mine[(n.rr + i) % mine.size()]
 		var b = node_by_id(l.b)
 		if b.buf + _in_flight(b.id) < BUF_CAP:
-			n.rr = (n.rr + i + 1) % outs.size()
+			n.rr = (n.rr + i + 1) % mine.size()
 			var length: float = out_port(n).distance_to(in_port(b)) * 1.15 + 40.0
 			packets.append({"link": l.id, "to": b.id, "t": 0.0, "len": length, "item": KINDS[n.kind].out})
 			return true
@@ -314,7 +509,7 @@ func _emit(n: Dictionary) -> bool:
 
 
 func step(dt: float) -> void:
-	var gained := 0.0
+	played += dt
 	var sp := {}
 	for k in SKILLS:
 		sp[k] = speed(k)
@@ -328,7 +523,7 @@ func step(dt: float) -> void:
 						n.prog = 1.0
 						break
 					n.prog -= 1.0
-					_gain_xp(sk, SKILLS[sk].xp)
+					_work(sk, 1.0)
 			"forge":
 				if n.buf >= FORGE_NEED:
 					n.prog += dt * sp[sk] * combo(n) / FORGE_TIME
@@ -338,18 +533,17 @@ func step(dt: float) -> void:
 						break
 					n.prog -= 1.0
 					n.buf -= FORGE_NEED
-					_gain_xp(sk, SKILLS[sk].xp)
+					_work(sk, 1.0)
 			"uplink":
 				if n.buf > 0:
 					n.prog += dt * sp[sk] / UPLINK_TIME
 				while n.prog >= 1.0 and n.buf > 0:
 					n.prog -= 1.0
 					n.buf -= 1
-					var v := CHIP_VALUE * combo(n)
+					var v := chip_value(n)
 					credits += v
-					gained += v
 					events.append({"k": "credit", "id": n.id, "v": v})
-					_gain_xp(sk, SKILLS[sk].xp)
+					_work(sk, 1.0)
 	for i in range(packets.size() - 1, -1, -1):
 		var p: Dictionary = packets[i]
 		p.t += dt * PACKET_SPEED / p.len
@@ -359,9 +553,178 @@ func step(dt: float) -> void:
 		var b = node_by_id(p.to)
 		if b:
 			b.buf = mini(BUF_CAP, b.buf + 1)
-	_rate_acc += gained
-	_rate_t += dt
-	if _rate_t >= 2.0:
-		rate = lerpf(rate, _rate_acc / _rate_t, 0.6)
-		_rate_acc = 0.0
-		_rate_t = 0.0
+	_rate_t -= dt
+	if _rate_t <= 0.0:
+		_rate_t = 0.5
+		rate = credit_rate(flow())
+
+
+# ---------------- time, jumped ----------------
+
+## Shares each source's supply over its wires, skipping ends that are full, the way
+## _emit does. Returns {in: {sink: amount}, out: {source: amount}}.
+func _pour(supply: Dictionary, room: Dictionary) -> Dictionary:
+	var ends := {}
+	for l in links:
+		if supply.has(l.a) and room.has(l.b):
+			if not ends.has(l.a):
+				ends[l.a] = []
+			ends[l.a].append(l.b)
+	var left := supply.duplicate()
+	var space := room.duplicate()
+	var got := {}
+	var sent := {}
+	for s in supply:
+		sent[s] = 0.0
+	for r in room:
+		got[r] = 0.0
+	for pass_i in 16:
+		var offers := []
+		var want := {}
+		for s in ends:
+			if left[s] <= 1e-6:
+				continue
+			var open := []
+			for e in ends[s]:
+				if space[e] > 1e-6:
+					open.append(e)
+			for e in open:
+				var share: float = left[s] / open.size()
+				offers.append([s, e, share])
+				want[e] = want.get(e, 0.0) + share
+		if offers.is_empty():
+			break
+		var before := space.duplicate()
+		for o in offers:
+			var take: float = o[2] * minf(1.0, before[o[1]] / want[o[1]])
+			left[o[0]] -= take
+			space[o[1]] -= take
+			sent[o[0]] += take
+			got[o[1]] += take
+	return {"in": got, "out": sent}
+
+
+## Steady items per second for every machine: node id -> rate.
+func flow() -> Dictionary:
+	var veins := {}
+	var forge_cap := {}
+	var uplink_cap := {}
+	var sm := speed("mining") / VEIN_TIME
+	var sf := speed("forging") / FORGE_TIME
+	var su := speed("uploading") / UPLINK_TIME
+	for n in nodes:
+		match n.kind:
+			"vein":
+				veins[n.id] = sm
+			"forge":
+				forge_cap[n.id] = sf * combo(n)
+			"uplink":
+				uplink_cap[n.id] = su
+	var room := {}
+	for f in forge_cap:
+		room[f] = forge_cap[f] * FORGE_NEED
+	var fed: Dictionary = _pour(veins, room).in
+	var chips := {}
+	for f in forge_cap:
+		chips[f] = minf(forge_cap[f], fed[f] / FORGE_NEED)
+	var up := _pour(chips, uplink_cap)
+	for f in forge_cap:
+		room[f] = up.out[f] * FORGE_NEED
+	var r: Dictionary = _pour(veins, room).out
+	r.merge(up.out)
+	r.merge(up.in)
+	return r
+
+
+func credit_rate(f: Dictionary) -> float:
+	var c := 0.0
+	for n in nodes:
+		if n.kind == "uplink":
+			c += f[n.id] * chip_value(n)
+	return c
+
+
+## Jumps ahead. Rates are refreshed as levels rise, so long jumps stay honest.
+func advance(seconds: float, longest := 300.0) -> void:
+	var left := seconds
+	var chunk := clampf(seconds / 200.0, 1.0, 300.0) if longest <= 300.0 else longest
+	while left > 0.0:
+		var dt := minf(left, chunk)
+		left -= dt
+		played += dt
+		var f := flow()
+		rate = credit_rate(f)
+		credits += rate * dt
+		var made := {}
+		for k in SKILLS:
+			made[k] = 0.0
+		for n in nodes:
+			made[KINDS[n.kind].skill] += f[n.id]
+		for k in SKILLS:
+			if made[k] > 0.0:
+				_work(k, made[k] * dt)
+
+
+## Applies time away, capped. Returns a summary for the welcome-back card.
+func offline(seconds: float) -> Dictionary:
+	var t := clampf(seconds, 0.0, OFFLINE_CAP)
+	var c0 := credits
+	var lv0 := _lv.duplicate()
+	var p0 := power_total()
+	var had := relics.keys()
+	advance(t)
+	events.clear()
+	var ups := {}
+	for k in SKILLS:
+		if _lv[k] > lv0[k]:
+			ups[k] = [lv0[k], _lv[k]]
+	return {"away": seconds, "counted": t, "credits": credits - c0, "levels": ups,
+		"power": power_total() - p0, "relics": relics.keys().filter(func(r): return not had.has(r))}
+
+
+# ---------------- saving ----------------
+
+func to_dict() -> Dictionary:
+	var ns := []
+	for n in nodes:
+		ns.append({"id": n.id, "kind": n.kind, "x": n.pos.x, "y": n.pos.y, "buf": n.buf, "prog": n.prog})
+	return {"v": 1, "nodes": ns, "links": links.duplicate(true), "xp": xp.duplicate(), "cells": cells.duplicate(),
+		"techs": techs.keys(), "relics": relics.keys(), "slotted": slotted.duplicate(), "credits": credits,
+		"played": played, "bought": bought.duplicate(), "cells_bought": cells_bought, "next_id": _next_id}
+
+
+## Fills a fresh lab from a save. Unknown machines, skills or relics are skipped.
+## JSON turns every number into a float, so whole numbers are cast back.
+func from_dict(d: Dictionary) -> void:
+	for n in d.get("nodes", []):
+		if KINDS.has(n.kind):
+			var m := {"id": int(n.id), "kind": n.kind, "pos": Vector2(n.x, n.y), "buf": int(n.buf), "prog": float(n.prog), "rr": 0}
+			nodes.append(m)
+			_by_id[m.id] = m
+	for l in d.get("links", []):
+		if _by_id.has(int(l.a)) and _by_id.has(int(l.b)):
+			links.append({"id": int(l.id), "a": int(l.a), "b": int(l.b)})
+	for k in SKILLS:
+		xp[k] = float(d.get("xp", {}).get(k, 0.0))
+		cells[k] = int(d.get("cells", {}).get(k, 0))
+		_relevel(k)
+	for t in d.get("techs", []):
+		if TECHS.has(t):
+			techs[t] = true
+	for r in d.get("relics", []):
+		if RELICS.has(r):
+			relics[r] = true
+	for r in d.get("slotted", []):
+		if relics.has(r):
+			slotted.append(r)
+	for k in bought:
+		bought[k] = int(d.get("bought", {}).get(k, 0))
+	cells_bought = int(d.get("cells_bought", 0))
+	credits = float(d.get("credits", 0.0))
+	played = float(d.get("played", 0.0))
+	_next_id = int(d.get("next_id", 1))
+	for n in nodes:
+		_next_id = maxi(_next_id, n.id + 1)
+	for l in links:
+		_next_id = maxi(_next_id, l.id + 1)
+	_trim_power()
