@@ -214,10 +214,10 @@ func _release(p: Vector2) -> void:
 func _buy(kind: String) -> void:
 	var c := lab.cost(kind)
 	if lab.credits < c:
-		say("Need %s credits for a %s." % [fmt(c), Lab.KINDS[kind].name], BAD)
+		say("Need %s credits for %s." % [fmt(c), Lab.a_name(kind)], BAD)
 		return
 	var n = lab.buy(kind, free_spot())
-	say("Built a %s. Tap it to see what it does." % Lab.KINDS[kind].name, KIND_COL[kind], 2.4)
+	say("Built %s. Tap it to see what it does." % Lab.a_name(kind), KIND_COL[kind], 2.4)
 	flash.erase(n.id)
 
 

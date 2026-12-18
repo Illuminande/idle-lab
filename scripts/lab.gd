@@ -40,6 +40,12 @@ func add_node(kind: String, pos: Vector2) -> Dictionary:
 	return n
 
 
+## "a Data Vein", "an Uplink".
+static func a_name(kind: String) -> String:
+	var nm: String = KINDS[kind].name
+	return ("an " if nm[0] in "AEIOU" else "a ") + nm
+
+
 func node_by_id(id: int):
 	for n in nodes:
 		if n.id == id:
@@ -96,7 +102,7 @@ func can_link(a: Dictionary, b: Dictionary) -> String:
 	if want == "":
 		return "Veins don't take anything in."
 	if out != want:
-		return "%s can't go into a %s." % [ITEM_NAME[out], KINDS[b.kind].name]
+		return "%s can't go into %s." % [ITEM_NAME[out], a_name(b.kind)]
 	for l in links:
 		if l.a == a.id and l.b == b.id:
 			return "Those are already wired."
