@@ -4,4 +4,4 @@ set "GODOT=%LOCALAPPDATA%\Microsoft\WinGet\Packages\GodotEngine.GodotEngine_Micr
 set "OUT=%~1"
 if "%OUT%"=="" set "OUT=%~dp0..\build\shots"
 if not exist "%OUT%" mkdir "%OUT%"
-"%GODOT%" --path "%~dp0.." --position -20000,-20000 --resolution 720x1560 -s res://tests/wiretest.gd -- "%OUT%"
+"%GODOT%" --path "%~dp0.." --position -20000,-20000 --resolution 432x936 -s res://tests/wiretest.gd -- "%OUT%"

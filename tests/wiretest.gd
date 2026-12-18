@@ -93,6 +93,36 @@ func _run() -> void:
 	if out_dir != "":
 		await shot(out_dir + "/02_wired.png")
 
+	# skills: working earns xp and levels
+	for i in 600:
+		main._process(0.05)
+	check(lab.level("mining") > 1, "mining levelled up to %d" % lab.level("mining"))
+	check(lab.xp.forging > 0 and lab.xp.uploading > 0, "forging and uploading earned xp")
+
+	# power panel: open from the strip, move cells, refuse when none are spare
+	tap(Vector2(100, main.top - 40))
+	check(main.sheet_open, "power panel opens")
+	while lab.power_spare() > 0:
+		tap(main.power_button(0, 1).get_center())
+	check(lab.power_speed("mining") > 1.0, "mining overclocked to %.2f" % lab.power_speed("mining"))
+	var cell0: int = lab.cells.uploading
+	tap(main.power_button(2, 1).get_center())
+	check(lab.cells.uploading == cell0, "no spare power refused (%s)" % main.toast)
+	if out_dir != "":
+		await shot(out_dir + "/02b_power.png")
+	tap(main.power_button(0, -1).get_center())
+	check(lab.power_spare() == 1, "took a cell back")
+	for i in 5:
+		tap(main.power_button(2, -1).get_center())
+	check(lab.cells.uploading == 0, "cells never go below zero")
+	var c1: float = lab.credits
+	for i in 100:
+		main._process(0.05)
+	check(lab.credits == c1, "an unpowered uplink earns nothing")
+	tap(main.power_button(2, 1).get_center())
+	tap(Vector2(360, main.vs.y - 300))
+	check(not main.sheet_open, "tapping outside closes the panel")
+
 	# buy a vein from the tray, then wire it into the forge
 	lab.credits = max(lab.credits, 200)
 	var n0: int = lab.nodes.size()

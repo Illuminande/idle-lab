@@ -14,6 +14,8 @@ $code = [int][regex]::Match($text, 'version/code=(\d+)').Groups[1].Value
 if ([regex]::Match($text, 'version/name="([^"]*)"').Groups[1].Value -ne $Version) { $code++ }
 $text = $text -replace 'version/code=\d+', "version/code=$code" -replace 'version/name="[^"]*"', "version/name=`"$Version`""
 [IO.File]::WriteAllText($preset, $text)
+$proj = Join-Path (Get-Location) "project.godot"
+[IO.File]::WriteAllText($proj, ([IO.File]::ReadAllText($proj) -replace 'config/version="[^"]*"', "config/version=`"$Version`""))
 
 New-Item -ItemType Directory -Force build | Out-Null
 $apk = "build\IdleLab.apk"

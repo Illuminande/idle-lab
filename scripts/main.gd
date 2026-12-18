@@ -1,13 +1,16 @@
 extends Node2D
-## Idle Lab, build step 1: the wiring prototype.
+## Idle Lab: the board, the skill strip and the power panel.
 ## Drag a machine to move it, drag from its glowing output port onto another machine
 ## to wire them, tap a wire to cut it, drag empty space to pan, drop a machine on the
-## tray to scrap it.
+## tray to scrap it. Tap the skill strip to share out power.
 
 const Lab = preload("res://scripts/lab.gd")
 
-const TOP := 150.0
-const TRAY := 230.0
+const BAR_H := 140.0
+const STRIP_H := 92.0
+const TRAY_H := 230.0
+const ROW_H := 128.0
+const BTN := 84.0
 const NS := Lab.NODE_SIZE
 const PORT_R := 14.0
 const PORT_HIT := 48.0
@@ -39,6 +42,12 @@ var font: Font
 var cam := Vector2.ZERO
 var vs := Vector2(720, 1560)
 var clock := 0.0
+var inset_top := 0.0       # camera cutout
+var inset_bottom := 0.0    # gesture bar
+var top := BAR_H + STRIP_H # where the board starts
+var tray := TRAY_H         # height of the build tray
+var sheet_open := false
+var glow := {}             # skill -> seconds of level-up glow left
 
 var mode := ""          # "", "node", "wire", "pan", "tray"
 var touch_idx := -1
@@ -66,10 +75,10 @@ func _ready() -> void:
 	boxes["btn_off"] = _box(Color("#10141b"), Color("#1d2531"), 2)
 	boxes["toast"] = _box(Color("#000000cc"), Color("#2a3546"), 1)
 	boxes["badge"] = _box(Color("#2a2110"), GOLD, 1)
-	lab.add_node("vein", Vector2(30, 250))
-	lab.add_node("vein", Vector2(30, 560))
-	lab.add_node("forge", Vector2(420, 400))
-	lab.add_node("uplink", Vector2(220, 780))
+	boxes["sheet"] = _box(Color("#10151d"), Color("#2a3546"), 2)
+	get_tree().quit_on_go_back = false
+	lab.start()
+	_layout()
 	say("Drag from a glowing port onto another machine.", TEXT, 6.0)
 
 
@@ -83,6 +92,29 @@ func _box(bg: Color, border: Color, w: int) -> StyleBoxFlat:
 	return b
 
 
+## Android's back button closes the power panel first, then the game.
+func _notification(what: int) -> void:
+	if what == NOTIFICATION_WM_GO_BACK_REQUEST:
+		if sheet_open:
+			sheet_open = false
+		else:
+			get_tree().quit()
+
+
+## Keeps the bars clear of the camera cutout and the gesture bar.
+func _layout() -> void:
+	vs = get_viewport_rect().size
+	if OS.has_feature("mobile"):
+		var win := Vector2(DisplayServer.window_get_size())
+		var safe := DisplayServer.get_display_safe_area()
+		if win.y > 0 and safe.size.y > 0:
+			var k := vs.y / win.y
+			inset_top = clampf(safe.position.y * k, 0, 120)
+			inset_bottom = clampf((win.y - safe.end.y) * k, 0, 80)
+	top = inset_top + BAR_H + STRIP_H
+	tray = TRAY_H + inset_bottom
+
+
 func say(text: String, col := TEXT, t := 2.6) -> void:
 	toast = text
 	toast_col = col
@@ -91,13 +123,19 @@ func say(text: String, col := TEXT, t := 2.6) -> void:
 
 func _process(delta: float) -> void:
 	clock += delta
-	vs = get_viewport_rect().size
-	lab.step(delta)
+	_layout()
+	lab.step(minf(delta, 0.25))
 	for e in lab.events:
 		if e.k == "credit":
 			var n = lab.node_by_id(e.id)
 			if n:
 				pops.append({"pos": n.pos + Vector2(NS.x * 0.5, 0), "t": 0.0, "s": "+%d" % int(e.v)})
+		elif e.k == "level":
+			glow[e.skill] = 1.6
+			var t := "%s level %d!" % [Lab.SKILLS[e.skill].name, e.lv]
+			if e.power > 0:
+				t += " You earned a power cell: tap the skills to place it."
+			say(t, GOLD, 4.0 if e.power > 0 else 2.2)
 	lab.events.clear()
 	for i in range(pops.size() - 1, -1, -1):
 		pops[i].t += delta
@@ -107,6 +145,10 @@ func _process(delta: float) -> void:
 		flash[id] -= delta
 		if flash[id] <= 0:
 			flash.erase(id)
+	for k in glow.keys():
+		glow[k] -= delta
+		if glow[k] <= 0:
+			glow.erase(k)
 	toast_t -= delta
 	queue_redraw()
 
@@ -131,11 +173,14 @@ func _press(idx: int, p: Vector2) -> void:
 	finger = p
 	moved = false
 	held = null
-	if p.y >= vs.y - TRAY:
-		mode = "tray"
+	if p.y < top:
+		mode = "strip"
 		return
-	if p.y < TOP:
-		mode = ""
+	if sheet_open:
+		mode = "sheet"
+		return
+	if p.y >= vs.y - tray:
+		mode = "tray"
 		return
 	var wp := p + cam
 	var n = port_at(wp)
@@ -172,6 +217,12 @@ func _drag(p: Vector2) -> void:
 func _release(p: Vector2) -> void:
 	var wp := p + cam
 	match mode:
+		"strip":
+			if not moved and p.y >= inset_top + BAR_H - 10:
+				sheet_open = not sheet_open
+		"sheet":
+			if not moved:
+				_tap_sheet(p)
 		"tray":
 			if not moved:
 				var k = tray_button_at(p)
@@ -194,7 +245,7 @@ func _release(p: Vector2) -> void:
 		"node":
 			if not moved:
 				say(Lab.KINDS[held.kind].info, TEXT, 4.0)
-			elif p.y >= vs.y - TRAY:
+			elif p.y >= vs.y - tray:
 				var nm: String = Lab.KINDS[held.kind].name
 				var r := lab.scrap(held)
 				say("Scrapped %s (+%d)." % [nm, int(r)], GOLD)
@@ -217,13 +268,43 @@ func _buy(kind: String) -> void:
 		say("Need %s credits for %s." % [fmt(c), Lab.a_name(kind)], BAD)
 		return
 	var n = lab.buy(kind, free_spot())
-	say("Built %s. Tap it to see what it does." % Lab.a_name(kind), KIND_COL[kind], 2.4)
 	flash.erase(n.id)
+	var sk: String = Lab.KINDS[kind].skill
+	var pw := lab.power_speed(sk)
+	if pw < 1.0:
+		say("Built %s, but power is short: %s runs at %d%%." % [Lab.a_name(kind), Lab.SKILLS[sk].name, roundi(pw * 100)], BAD, 4.0)
+	else:
+		say("Built %s. Tap it to see what it does." % Lab.a_name(kind), KIND_COL[kind], 2.4)
+
+
+func _tap_sheet(p: Vector2) -> void:
+	if not sheet_rect().has_point(p):
+		sheet_open = false
+		return
+	var i := 0
+	for k in Lab.SKILLS:
+		for by in [-1, 1]:
+			if power_button(i, by).has_point(p):
+				var err := lab.shift_power(k, by)
+				if err != "":
+					say(err, BAD)
+				return
+		i += 1
+
+
+func sheet_rect() -> Rect2:
+	return Rect2(12, top + 8, vs.x - 24, 96 + Lab.SKILLS.size() * ROW_H + 66)
+
+
+func power_button(i: int, by: int) -> Rect2:
+	var r := sheet_rect()
+	var y := r.position.y + 96 + i * ROW_H + (ROW_H - BTN) * 0.5
+	return Rect2(r.end.x - 14 - BTN * (1 if by > 0 else 2) - (0 if by > 0 else 12), y, BTN, BTN)
 
 
 ## First grid spot near the middle of the screen that no machine overlaps.
 func free_spot() -> Vector2:
-	var centre := cam + Vector2(vs.x * 0.5, (TOP + vs.y - TRAY) * 0.5) - NS * 0.5
+	var centre := cam + Vector2(vs.x * 0.5, (top + vs.y - tray) * 0.5) - NS * 0.5
 	for ring in 12:
 		for dir in [Vector2.ZERO, Vector2(0, 1), Vector2(0, -1), Vector2(1, 0), Vector2(-1, 0), Vector2(1, 1), Vector2(-1, -1), Vector2(1, -1), Vector2(-1, 1)]:
 			var at: Vector2 = (centre + dir * ring * Vector2(130, 80)).snapped(Vector2(GRID, GRID))
@@ -285,7 +366,7 @@ func tray_button_at(p: Vector2):
 
 func button_rect(i: int) -> Rect2:
 	var w := (vs.x - 60.0) / 3.0
-	return Rect2(15 + i * (w + 15), vs.y - TRAY + 26, w, 120)
+	return Rect2(15 + i * (w + 15), vs.y - tray + 26, w, 120)
 
 
 # ---------------- wires ----------------
@@ -354,12 +435,14 @@ func _draw() -> void:
 
 	_top_bar()
 	_tray()
+	if sheet_open:
+		_sheet()
 	if toast_t > 0 and toast != "":
 		var a := clampf(toast_t / 0.4, 0, 1)
 		var w := vs.x - 60
 		var lines := _wrap(toast, 22, w - 40)
 		var h := 22 + lines.size() * 30
-		var r := Rect2(30, TOP + 18, w, h)
+		var r := Rect2(30, (sheet_rect().end.y if sheet_open else top) + 18, w, h)
 		var b: StyleBoxFlat = boxes.toast
 		draw_style_box(b, r)
 		for i in lines.size():
@@ -389,20 +472,21 @@ func _node(n: Dictionary) -> void:
 	var fill := 0.0
 	match k:
 		"vein":
-			status = "1 data / s" if _has_out(n) else "idle - wire me out"
+			status = "%s data / s" % fmt(lab.speed("mining"), true) if _has_out(n) else "idle - wire me out"
 			fill = n.prog
 		"forge":
-			status = "data %d/%d" % [n.buf, Lab.BUF_CAP]
+			status = "data %d/%d · %d%%" % [n.buf, Lab.BUF_CAP, roundi(lab.speed("forging") * lab.combo(n) * 100)]
 			fill = n.prog
 		"uplink":
-			var c := lab.feeders(n)
-			status = "%d forge%s in" % [c, "" if c == 1 else "s"]
-			fill = 0.0
-	draw_string(font, r.position + Vector2(18, 94), status, HORIZONTAL_ALIGNMENT_LEFT, NS.x - 34, 22, DIM)
-	if k != "uplink":
-		var bar := Rect2(r.position + Vector2(16, r.size.y - 16), Vector2(r.size.x - 32, 4))
-		draw_rect(bar, Color("#0a0d12"))
-		draw_rect(Rect2(bar.position, Vector2(bar.size.x * clampf(fill, 0, 1), bar.size.y)), col)
+			status = "chips %d/%d · %d%%" % [n.buf, Lab.BUF_CAP, roundi(lab.speed("uploading") * 100)]
+			fill = n.prog
+	var dead := lab.power_speed(Lab.KINDS[k].skill) <= 0.0
+	if dead:
+		status = "no power"
+	draw_string(font, r.position + Vector2(18, 94), status, HORIZONTAL_ALIGNMENT_LEFT, NS.x - 34, 22, BAD if dead else DIM)
+	var bar := Rect2(r.position + Vector2(16, r.size.y - 16), Vector2(r.size.x - 32, 4))
+	draw_rect(bar, Color("#0a0d12"))
+	draw_rect(Rect2(bar.position, Vector2(bar.size.x * clampf(fill, 0, 1), bar.size.y)), col)
 
 	var m := lab.combo(n)
 	if m > 1.0:
@@ -444,23 +528,96 @@ func _icon(k: String, at: Vector2, s: float, col: Color) -> void:
 
 
 func _top_bar() -> void:
-	draw_rect(Rect2(0, 0, vs.x, TOP), BAR)
-	draw_line(Vector2(0, TOP), Vector2(vs.x, TOP), Color(GOLD, 0.35), 2)
-	draw_string(font, Vector2(26, 46), "IDLE LAB", HORIZONTAL_ALIGNMENT_LEFT, -1, 20, Color(GOLD, 0.8))
-	draw_string(font, Vector2(26, 46), "step 1 · wiring prototype", HORIZONTAL_ALIGNMENT_RIGHT, vs.x - 52, 18, DIM)
-	var d := Vector2(42, 102)
+	var y := inset_top
+	draw_rect(Rect2(0, 0, vs.x, top), BAR)
+	draw_line(Vector2(0, top), Vector2(vs.x, top), Color(GOLD, 0.35), 2)
+	draw_string(font, Vector2(26, y + 40), "IDLE LAB", HORIZONTAL_ALIGNMENT_LEFT, -1, 20, Color(GOLD, 0.8))
+	draw_string(font, Vector2(26, y + 40), "v" + str(ProjectSettings.get_setting("application/config/version", "")), HORIZONTAL_ALIGNMENT_RIGHT, vs.x - 52, 18, DIM)
+	var d := Vector2(42, y + 94)
 	draw_colored_polygon(PackedVector2Array([d + Vector2(0, -14), d + Vector2(12, 0), d + Vector2(0, 14), d + Vector2(-12, 0)]), GOLD)
-	draw_string(font, Vector2(66, 120), fmt(lab.credits), HORIZONTAL_ALIGNMENT_LEFT, -1, 54, TEXT)
-	draw_string(font, Vector2(26, 118), "+%s / s" % fmt(lab.rate, true), HORIZONTAL_ALIGNMENT_RIGHT, vs.x - 52, 28, GOLD)
+	draw_string(font, Vector2(66, y + 112), fmt(lab.credits), HORIZONTAL_ALIGNMENT_LEFT, -1, 54, TEXT)
+	draw_string(font, Vector2(26, y + 110), "+%s / s" % fmt(lab.rate, true), HORIZONTAL_ALIGNMENT_RIGHT, vs.x - 52, 28, GOLD)
+
+	# skill strip: one tile per skill plus the power tile; narrow enough to hold 8 skills
+	var n := Lab.SKILLS.size()
+	var pw := 118.0
+	var w := (vs.x - 24 - pw - 8.0 * n) / n
+	var wide := w > 130.0
+	var i := 0
+	for k in Lab.SKILLS:
+		var kind: String = Lab.SKILLS[k].kind
+		var r := Rect2(12 + i * (w + 8), y + BAR_H - 8, w, STRIP_H - 4)
+		draw_style_box(boxes.btn, r)
+		if glow.has(k):
+			draw_rect(r.grow(-3), Color(GOLD, 0.30 * glow[k] / 1.6))
+		_icon(kind, r.position + Vector2(12, 14), 4, KIND_COL[kind])
+		var lv := str(lab.level(k))
+		if wide:
+			draw_string(font, r.position + Vector2(54, 30), Lab.SKILLS[k].name, HORIZONTAL_ALIGNMENT_LEFT, w - 58, 18, DIM)
+			draw_string(font, r.position + Vector2(54, 58), "Lv " + lv, HORIZONTAL_ALIGNMENT_LEFT, w - 58, 24, TEXT)
+		else:
+			draw_string(font, r.position + Vector2(0, 68), lv, HORIZONTAL_ALIGNMENT_CENTER, w, 20, TEXT)
+		_bar(Rect2(r.position + Vector2(12, r.size.y - 14), Vector2(w - 24, 5)), lab.level_progress(k), KIND_COL[kind])
+		i += 1
+	var pr := Rect2(vs.x - 12 - pw, y + BAR_H - 8, pw, STRIP_H - 4)
+	var spare := lab.power_spare()
+	draw_style_box(boxes.badge if spare > 0 else boxes.btn, pr)
+	draw_string(font, pr.position + Vector2(0, 30), "Power", HORIZONTAL_ALIGNMENT_CENTER, pw, 18, DIM)
+	draw_string(font, pr.position + Vector2(0, 58), "%d / %d" % [lab.power_total() - spare, lab.power_total()], HORIZONTAL_ALIGNMENT_CENTER, pw, 24, GOLD if spare > 0 else TEXT)
+	draw_string(font, pr.position + Vector2(0, 80), "%d spare" % spare if spare > 0 else "all used", HORIZONTAL_ALIGNMENT_CENTER, pw, 15, GOLD if spare > 0 else DIM)
+
+
+func _bar(r: Rect2, f: float, col: Color) -> void:
+	draw_rect(r, Color("#0a0d12"))
+	draw_rect(Rect2(r.position, Vector2(r.size.x * clampf(f, 0, 1), r.size.y)), col)
+
+
+## The power panel: each skill's level, speed and cells, with big - and + buttons.
+func _sheet() -> void:
+	draw_rect(Rect2(0, top, vs.x, vs.y - top), Color(0, 0, 0, 0.6))
+	var r := sheet_rect()
+	draw_style_box(boxes.sheet, r)
+	var spare := lab.power_spare()
+	draw_string(font, r.position + Vector2(22, 42), "Share out power", HORIZONTAL_ALIGNMENT_LEFT, -1, 28, TEXT)
+	draw_string(font, r.position + Vector2(22, 42), "%d spare of %d" % [spare, lab.power_total()], HORIZONTAL_ALIGNMENT_RIGHT, r.size.x - 44, 24, GOLD if spare > 0 else DIM)
+	draw_string(font, r.position + Vector2(22, 74), "1 cell per machine is full speed. More overclocks it at half gain.", HORIZONTAL_ALIGNMENT_LEFT, r.size.x - 44, 18, DIM)
+	var i := 0
+	for k in Lab.SKILLS:
+		var kind: String = Lab.SKILLS[k].kind
+		var col: Color = KIND_COL[kind]
+		var at := r.position + Vector2(22, 96 + i * ROW_H)
+		draw_line(at, at + Vector2(r.size.x - 44, 0), Color("#1d2531"), 2)
+		_icon(kind, at + Vector2(0, 18), 4, col)
+		draw_string(font, at + Vector2(46, 36), "%s  Lv %d" % [Lab.SKILLS[k].name, lab.level(k)], HORIZONTAL_ALIGNMENT_LEFT, 300, 25, TEXT)
+		var machines := lab.count(kind)
+		var ps := lab.power_speed(k)
+		draw_string(font, at + Vector2(46, 64), "%d cell%s · %d machine%s" % [lab.cells[k], "" if lab.cells[k] == 1 else "s", machines, "" if machines == 1 else "s"], HORIZONTAL_ALIGNMENT_LEFT, 300, 19, DIM)
+		var lv := lab.level(k)
+		var xp_text := "max level" if lv >= Lab.MAX_LV else "%s / %s xp" % [fmt(lab.xp[k] - Lab.xp_for(lv)), fmt(Lab.xp_for(lv + 1) - Lab.xp_for(lv))]
+		_bar(Rect2(at + Vector2(46, 76), Vector2(330, 6)), lab.level_progress(k), col)
+		draw_string(font, at + Vector2(46, 108), xp_text, HORIZONTAL_ALIGNMENT_LEFT, 300, 18, DIM)
+		draw_string(font, at + Vector2(330, 40), "%d%%" % roundi(lab.speed(k) * 100), HORIZONTAL_ALIGNMENT_RIGHT, 130, 28, BAD if ps < 1.0 else GOLD if ps > 1.0 else TEXT)
+		for by in [-1, 1]:
+			var b := power_button(i, by)
+			var ok: bool = lab.cells[k] > 0 if by < 0 else spare > 0 and lab.cells[k] < lab.cell_cap(k)
+			draw_style_box(boxes.btn if ok else boxes.btn_off, b)
+			var c := b.get_center()
+			var bc := GOLD if ok else Color(DIM, 0.35)
+			draw_line(c - Vector2(16, 0), c + Vector2(16, 0), bc, 5)
+			if by > 0:
+				draw_line(c - Vector2(0, 16), c + Vector2(0, 16), bc, 5)
+		i += 1
+	var to_go := lab.levels_to_power()
+	draw_string(font, Vector2(r.position.x, r.end.y - 26), "Next power cell in %d level%s, any skill" % [to_go, "" if to_go == 1 else "s"], HORIZONTAL_ALIGNMENT_CENTER, r.size.x, 20, GOLD)
 
 
 func _tray() -> void:
-	var y0 := vs.y - TRAY
-	draw_rect(Rect2(0, y0, vs.x, TRAY), BAR)
+	var y0 := vs.y - tray
+	draw_rect(Rect2(0, y0, vs.x, tray), BAR)
 	draw_line(Vector2(0, y0), Vector2(vs.x, y0), Color("#263142"), 2)
 	if mode == "node" and held and moved:
 		var over := finger.y >= y0
-		draw_rect(Rect2(0, y0, vs.x, TRAY), Color(BAD, 0.22 if over else 0.08))
+		draw_rect(Rect2(0, y0, vs.x, tray), Color(BAD, 0.22 if over else 0.08))
 		draw_string(font, Vector2(0, y0 + 110), "Drop here to scrap (half refund)", HORIZONTAL_ALIGNMENT_CENTER, vs.x, 26, BAD if over else DIM)
 		return
 	for i in KIND_ORDER.size():
@@ -472,7 +629,7 @@ func _tray() -> void:
 		var col: Color = KIND_COL[k] if ok else Color(KIND_COL[k], 0.35)
 		_icon(k, r.position + Vector2(r.size.x * 0.5 - 16, 14), 4, col)
 		draw_string(font, r.position + Vector2(0, 74), Lab.KINDS[k].name, HORIZONTAL_ALIGNMENT_CENTER, r.size.x, 20, TEXT if ok else DIM)
-		draw_string(font, r.position + Vector2(0, 104), fmt(c), HORIZONTAL_ALIGNMENT_CENTER, r.size.x, 22, GOLD if ok else Color(GOLD, 0.4))
+		draw_string(font, r.position + Vector2(0, 104), fmt(c) if c > 0 else "free", HORIZONTAL_ALIGNMENT_CENTER, r.size.x, 22, GOLD if ok else Color(GOLD, 0.4))
 	draw_string(font, Vector2(0, y0 + 186), "Tap a wire to cut it · drag empty space to pan", HORIZONTAL_ALIGNMENT_CENTER, vs.x, 18, DIM)
 
 
