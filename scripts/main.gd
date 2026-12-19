@@ -2,7 +2,7 @@ extends Node2D
 ## Idle Lab: the board, the skill strip and the tabs.
 ## Drag a building to move it, drag from its glowing point onto another building to join
 ## them, tap a line to cut it, tap a building to open it, drag empty space to pan, drop a
-## building on the tabs to tear it down.
+## building on the tabs to remove it.
 
 const Lab = preload("res://scripts/lab.gd")
 const Data = preload("res://scripts/data.gd")
@@ -25,6 +25,7 @@ const PORT_HIT := 48.0
 const WIRE_HIT := 46.0
 const CUT_R := 46.0
 const GRID := 40.0
+const ROOF := 40.0         # room a building keeps above it for its roof
 const LAND := 0.2          # seconds a building takes to drop into place
 const PLAN_AT := 12        # total level that brings the planner
 const GUIDE_H := 132.0
@@ -32,15 +33,15 @@ const GUIDE_H := 132.0
 const GUIDE := [
 	"This Mine digs copper ore. Drag from its glowing point onto the Smelter.",
 	"The Smelter makes bars. Drag from its point onto the Market to sell them.",
-	"Gold is coming in. Open Build and put up a second Mine.",
-	"A building works as soon as it is joined. Drag from the new Mine to the Smelter.",
-	"Two lines in make it run 1.5x. Two lines of equal length make it 2x. Drag the new Mine onto the outline.",
-	"Harmony! Now tap the Smelter to look inside.",
-	"Double it, or double everything it is joined to. Most of your gold goes here. Tap outside when you have seen it.",
+	"Gold is coming in. Open Build, pick Farming, and raise a Coppice.",
+	"The Mine wants logs, and so does the Smelter. Drag the Coppice onto the outline, next to them both.",
+	"Neighbours share by themselves, and both work half as fast again. Tap the Smelter to see what else it wants.",
+	"Meet all three wants and it thrives. You can also double it here. Tap outside when you have seen it.",
 	"Work earns levels, and levels bring new buildings and bonuses by themselves. Tap the rings at the top.",
 	"People order goods and pay extra, often with a coffer. Open Orders.",
-	"That is all of it. New skills open as your levels add up, and work goes on while you are away."]
+	"Cottages come at Trading 4. They buy four different goods, so every trade in the village ends up needing the others."]
 const TAP_MOVE := 20.0
+const COATS := [Color("#b98d74"), Color("#8aa394"), Color("#b5a582"), Color("#8e93b0"), Color("#b08a98"), Color("#a3a08f")]
 
 const TEXT := Look.TEXT
 const DIM := Look.DIM
@@ -108,6 +109,7 @@ var was_lifting := false
 var seen_at := Vector2.ZERO  # where the building being dragged was then
 var seen_round := 0       # goes up whenever `seen` is worked out again
 var pop_t := 0.0
+var trodden: Array = []   # paths between neighbours, followed live while one is dragged
 var ways := {}            # line id -> its path, goods and colours
 var advice := ""
 var marks := {}           # tabs with something to do
@@ -121,7 +123,7 @@ var practice := false     # the tutorial, on a works of its own
 var tabs_seen := {}
 var tabs_lab = null
 var draw_ms := 0.0         # how long the last draw took, for the tests
-var was_in_step := {}   # machines already in step when the current drag began
+var was_met := {}          # what each building paid or ran at when the current drag began
 
 
 func _ready() -> void:
@@ -198,7 +200,7 @@ func load_game() -> void:
 		return
 	lab.from_dict(d.lab)
 	_catch_up(now() - float(d.get("saved_at", now())))
-	if int(d.lab.get("v", 1)) < 3:
+	if int(d.lab.get("v", 1)) < 4:
 		if panels.open == "away":
 			panels.after = "news"
 		else:
@@ -301,7 +303,7 @@ func panel_action(act: String, arg) -> void:
 				fit(lab.nodes.slice(before))
 				for i in range(before, lab.nodes.size()):
 					landing[lab.nodes[i].id] = LAND + (i - before) * 0.07
-				say("Built and joined. Even out its line lengths for harmony.", GOLD, 5.0)
+				say("Built and joined. Now give them good neighbours.", GOLD, 5.0)
 				save_game()
 		"claim":
 			var o: Dictionary = lab.claim(arg)
@@ -336,7 +338,7 @@ func panel_action(act: String, arg) -> void:
 			lab = Trial.works()
 			panels.open = ""
 			fit()
-			say("A works two weeks in. Menu takes you back to your own.", GOLD, 6.0)
+			say("A grown village. Menu takes you back to your own.", GOLD, 6.0)
 		"test_off":
 			end_test()
 		"speed":
@@ -427,7 +429,7 @@ func _process(delta: float) -> void:
 	pop_t += delta
 	if pop_t >= 1.5 and zoom > 0.4:
 		for n in lab.nodes:
-			if Lab.KINDS[n.kind].mode == "market" and pops.size() < 12:
+			if Lab.KINDS[n.kind].mode in ["market", "home"] and pops.size() < 12:
 				var v := 0.0
 				for key in lab.got_in.get(n.id, {}):
 					v += lab.got_in[n.id][key] * lab.pay_each(n, key)
@@ -495,27 +497,17 @@ func _first(kind: String):
 	return out
 
 
-## The newest mine that still has no line out, or just the newest.
-func _new_mine():
-	var out = null
-	for n in lab.nodes:
-		if n.kind == "vein" and (out == null or (lab.outs(n) == 0) and lab.outs(out) > 0 or (lab.outs(n) == 0) == (lab.outs(out) == 0) and n.id > out.id):
-			out = n
-	return out
-
-
 func _guide_done(step: int) -> bool:
 	var f = _first("forge")
 	match step:
 		0: return f != null and lab.feeders(f) > 0
 		1: return lab.links.any(func(l): return lab.node_by_id(l.a).kind == "forge" and lab.node_by_id(l.b).kind == "uplink")
-		2: return lab.count("vein") > 1
-		3: return f != null and lab.feeders(f) > 1
-		4: return f != null and lab.in_step(f) and mode != "node"
-		5: return panels.open == "node"
-		6: return panels.open != "node"
-		7: return panels.open == "skills"
-		8: return panels.open == "orders"
+		2: return lab.count("coppice") > 0
+		3: return mode != "node" and f != null and lab.lanes.any(func(l): return l.b == f.id) and lab.lanes.any(func(l): return lab.node_by_id(l.b).kind == "vein")
+		4: return panels.open == "node"
+		5: return panels.open != "node"
+		6: return panels.open == "skills"
+		7: return panels.open == "orders"
 	return false
 
 
@@ -536,11 +528,19 @@ func end_guide() -> void:
 	save_game()
 
 
-## Where the new mine has to stand for both lines to be the same length.
-func _guide_spot() -> Vector2:
+## The free place nearest to the coppice that is next to both the mine and the smelter.
+func _guide_spot():
 	var f = _first("forge")
 	var a = _first("vein")
-	return Vector2(a.pos.x, f.pos.y * 2.0 - a.pos.y) if f and a else Vector2.ZERO
+	var c = _first("coppice")
+	var mid: Vector2 = ((a.pos + f.pos) * 0.5 + Vector2(-160, 120)).snapped(Vector2(GRID, GRID))
+	var best = null
+	for x in range(-10, 11):
+		for y in range(-10, 11):
+			var at := mid + Vector2(x, y) * GRID
+			if (best == null or at.distance_to(mid) < best.distance_to(mid)) and not _taken(at, c) and Lab.beside({"pos": at}, a) and Lab.beside({"pos": at}, f):
+				best = at
+	return best
 
 
 ## Points at what to touch next. Works out where that is from what is on the board.
@@ -562,25 +562,23 @@ func _guide_mark() -> void:
 				_ring(nav_rect(0))
 			elif panels.open == "build":
 				for h in panels.hits:
-					if h.act == "tab" and h.arg == "mining" and panels.tab != "mining" or h.act == "buy" and h.arg == "vein":
+					if h.act == "tab" and h.arg == "farming" and panels.tab != "farming" or h.act == "buy" and h.arg == "coppice":
 						_ring(h.rect)
 		3:
-			if board_free:
-				_ghost(screen(lab.out_port(_new_mine())), screen(lab.in_port(f)))
-		4:
-			if board_free:
-				var r := Rect2(screen(_guide_spot()), NS * zoom)
+			var spot = _guide_spot()
+			var c = _first("coppice")
+			if board_free and c and spot != null:
+				var r := Rect2(screen(spot), NS * zoom)
 				draw_rect(r, Color(GOLD, 0.12 + 0.1 * absf(sin(clock * 3.0))))
 				draw_rect(r, GOLD, false, 4.0)
-				var m2 = _new_mine()
-				if mode != "node" and m2:
-					_ghost(screen(m2.pos + NS * 0.5), r.get_center())
-		5:
+				if mode != "node":
+					_ghost(screen(c.pos + NS * 0.5), r.get_center())
+		4:
 			if board_free:
 				_ring(Rect2(screen(f.pos), NS * zoom))
-		7:
+		6:
 			_ring(Rect2(16, top - 124, 3 * (vs.x - 32) / Lab.SKILLS.size(), 112))
-		8:
+		7:
 			for i in nav().size():
 				if nav()[i][0] == "orders":
 					_ring(nav_rect(i))
@@ -609,8 +607,8 @@ func _guide_draw() -> void:
 	draw_rect(r, Look.WELL)
 	draw_rect(Rect2(r.position, Vector2(8, r.size.y)), GOLD)
 	var t: String = GUIDE[lab.guide]
-	if lab.guide == 2 and lab.credits < lab.cost("vein"):
-		t = "Gold is coming in. A second Mine costs %s, so give it a moment." % fmt(lab.cost("vein"))
+	if lab.guide == 2 and lab.credits < lab.cost("coppice"):
+		t = "Gold is coming in. A Coppice costs %s, so give it a moment." % fmt(lab.cost("coppice"))
 	var rows := wrap_text(t, 22, r.size.x - 48)
 	for i in rows.size():
 		text(r.position + Vector2(28, 34 + i * 29), rows[i], 22, TEXT)
@@ -634,7 +632,7 @@ func _tab_open(id: String) -> bool:
 		"plan":
 			return lab.guide < 0 and lab.total_level() >= PLAN_AT
 		"orders":
-			return lab.guide < 0 or lab.guide >= 8
+			return lab.guide < 0 or lab.guide >= 7
 		"relics":
 			return not lab.relics.is_empty()
 	return true
@@ -802,10 +800,9 @@ func _press(idx: int, p: Vector2) -> void:
 		mode = "node"
 		held = n
 		grab_off = n.pos - wp
-		was_in_step.clear()
+		was_met.clear()
 		for q in lab.nodes:
-			if lab.in_step(q):
-				was_in_step[q.id] = true
+			was_met[q.id] = lab.bonus(q)
 		lab.nodes.erase(n)
 		lab.nodes.append(n)  # bring to front
 		if sheets.has(n.id):
@@ -891,12 +888,8 @@ func _release(p: Vector2) -> void:
 					_put_back()
 				else:
 					pulled = {}
-					var before: float = lab.combo(t)
 					lab.link(held, t)
-					if lab.combo(t) > before:
-						say(combo_line(t), GOLD, 4.0)
-					else:
-						say("%s now feeds %s." % [lab.title(held), lab.title(t)], _out_col(held), 1.6)
+					say("%s now feeds %s." % [lab.title(held), lab.title(t)], _out_col(held), 1.6)
 			elif not pulled.is_empty():
 				say("Line cut.", DIM, 1.4)
 			elif not moved:
@@ -915,7 +908,9 @@ func _release(p: Vector2) -> void:
 					held.pos = free_spot(held.pos, Vector2(GRID, GRID), held)
 				landing[held.id] = LAND * 0.3
 				lab.dirty = true
-				_say_if_matched()
+				var joined: bool = _join_beside(held)
+				lab.solve()
+				_say_neighbours(joined)
 		"pan", "pull":
 			if not moved:
 				_pick(wp)
@@ -925,20 +920,35 @@ func _release(p: Vector2) -> void:
 	touch_idx = -1
 
 
-## After a move: say so when the machine, or one it feeds, has just come into step.
-func _say_if_matched() -> void:
+## A building with no lines yet, set down beside one that trades with it, joins up by itself.
+func _join_beside(n: Dictionary) -> bool:
+	if lab.links.any(func(l): return l.a == n.id or l.b == n.id):
+		return false
+	var did := false
+	for q in lab.nodes.duplicate():
+		if not Lab.beside(n, q):
+			continue
+		for p in [[n, q], [q, n]]:
+			if Lab.KINDS[p[0].kind].mode == "craft" and Lab.KINDS[p[1].kind].mode == "craft" and Data.RECIPES[p[1].recipe].in.has(Data.RECIPES[p[0].recipe].out) and lab.can_link(p[0], p[1]) == "":
+				lab.link(p[0], p[1])
+				did = true
+	return did
+
+
+## After a move: who is better off for it.
+func _say_neighbours(joined: bool) -> void:
+	var up := []
 	for n in lab.nodes:
-		if lab.in_step(n) and not was_in_step.has(n.id):
-			say(combo_line(n), GOLD, 4.0)
-			return
-
-
-func combo_line(n: Dictionary) -> String:
-	var m := mult(lab.combo(n))
-	var gain := "runs %sx" % m if Lab.KINDS[n.kind].mode == "craft" else "pays %sx" % m
-	if lab.in_step(n):
-		return "In harmony: every line into %s arrives as one. It %s." % [lab.title(n), gain]
-	return "%s %s. Match its line lengths for more: they are %d apart." % [lab.title(n), gain, roundi(lab.spread(n))]
+		if lab.bonus(n) > was_met.get(n.id, 1.0) + 0.01:
+			up.append(n)
+	if up.is_empty():
+		if joined:
+			say("%s joined up with its neighbour." % lab.title(held), GOLD)
+		return
+	up.sort_custom(func(a, b): return lab.bonus(a) / was_met.get(a.id, 1.0) > lab.bonus(b) / was_met.get(b.id, 1.0))
+	var names := up.slice(0, 3).map(func(n): return "%s x%s" % [lab.title(n), mult(lab.bonus(n))])
+	say("%s: %s." % ["Good neighbours" if not lab.thriving(up[0]) else "Thriving", ", ".join(names)], GOLD, 4.0)
+	_buzz(20)
 
 
 func _buy(kind: String) -> void:
@@ -946,22 +956,26 @@ func _buy(kind: String) -> void:
 	if lab.credits < c:
 		say("You need %s gold for %s." % [fmt(c), Lab.a_name(kind)], BAD)
 		return
-	var n = lab.buy(kind, free_spot())
+	var taught: bool = lab.guide == 2 and kind == "coppice"
+	# the tutorial has you move this one yourself, so it starts out of reach
+	var n = lab.buy(kind, free_spot(Vector2(80, 1080)) if taught else free_spot())
 	if n == null:
 		return
+	if taught:
+		fit()
 	panels.open = ""
 	landing[n.id] = LAND
-	if Lab.has_out(n) or kind in ["uplink", "guildhall", "library", "tavern"]:
-		say("%s stands. Join it and it works." % lab.title(n), Color(Lab.SKILLS[Lab.KINDS[kind].skill].col), 2.8)
+	if Lab.has_out(n) or kind in ["uplink", "guildhall", "library", "tavern", "cottage"]:
+		say("%s stands. Join it, or set it beside those it trades with." % lab.title(n), Color(Lab.SKILLS[Lab.KINDS[kind].skill].col), 2.8)
 
 
 func _taken(at: Vector2, skip = null) -> bool:
-	var r := Rect2(at, NS)
+	var r := Rect2(at, NS).grow_individual(0, ROOF, 0, ROOF)
 	return lab.nodes.any(func(n): return n != skip and r.intersects(Rect2(n.pos, NS)))
 
 
 ## The open spot nearest to a place, the middle of the screen if none is given.
-func free_spot(near = null, pace := Vector2(160, 80), skip = null) -> Vector2:
+func free_spot(near = null, pace := Vector2(80, 80), skip = null) -> Vector2:
 	var centre: Vector2 = near if near != null else world(Vector2(vs.x * 0.5, (top + vs.y - tray - guide_space()) * 0.5)) - NS * 0.5
 	for ring in 40:
 		var best = null
@@ -1092,11 +1106,20 @@ func _lay() -> void:
 func _lines(g: CanvasItem) -> void:
 	var thin := 1.0 / clampf(zoom / 0.4, 0.5, 1.0)
 	for id in ways:
-		g.draw_polyline(ways[id].pts, Look.INK, 11.0 * thin, zoom > 0.4)
+		g.draw_polyline(ways[id].pts, Look.PATH, 30.0)
+	for l in trodden:
+		var e := lane_ends(l)
+		g.draw_line(e[0], e[1], Look.PATH, 44.0)
+		var mid: Vector2 = (e[0] + e[1]) * 0.5
+		g.draw_circle(mid, 19, GOLD if l.rate > 0.0 else Look.WELL)
+		g.draw_circle(mid, 16, Look.INK)
+		icon_on(g, Panels.good_icon(l.item), mid - Vector2(10, 10), 2.5, Panels.good_col(l.item))
+	for id in ways:
+		g.draw_polyline(ways[id].pts, Look.INK, 9.0 * thin, zoom > 0.4)
 	for l in lab.links:
 		if not ways.has(l.id) or not seen.has(l.b):
 			continue
-		# lines in harmony are lit end to end; idle ones go dull
+		# lines into a thriving building are lit; idle ones go dull
 		var way: Dictionary = ways[l.id]
 		var col: Color = way.col
 		var lit: bool = seen[l.b].step
@@ -1114,7 +1137,50 @@ func _goods(g: CanvasItem) -> void:
 			continue
 		for i in way.count:
 			var at := Look.along(way.pts, fposmod(clock * 95.0 / way.long + float(i) / way.count, 1.0))
-			g.draw_rect(Rect2(at - Vector2(9, 9), Vector2(18, 18)), way.cols[i % way.cols.size()])
+			var back := Look.along(way.pts, fposmod(clock * 95.0 / way.long + float(i) / way.count - 0.01, 1.0)).x > at.x + 0.1
+			_walker(g, at, i + id, way.cols[i % way.cols.size()], back)
+	for l in trodden:
+		if l.rate > 0.0:
+			var e := lane_ends(l)
+			if not view.has_point(e[0]):
+				continue
+			var t := fposmod(clock * 0.45 + l.a * 0.37 + l.b * 0.21, 2.0)
+			var home: bool = t > 1.0
+			_walker(g, e[0].lerp(e[1], t if not home else 2.0 - t), l.a, Panels.good_col(l.item).lightened(0.35) if not home else Color.TRANSPARENT, (e[1].x < e[0].x) != home)
+	if zoom > 0.4:
+		for n in lab.nodes:
+			var from := Look.chimney(Lab.KINDS[n.kind].body, NS.x)
+			if from == Vector2.INF or lab.run.get(n.id, 0.0) <= 0.0 or landing.has(n.id) or not view.has_point(n.pos):
+				continue
+			for i in 3:
+				var t := fposmod(clock * 0.35 + i / 3.0 + n.id * 0.17, 1.0)
+				g.draw_circle(n.pos + from + Vector2(sin((t + n.id) * 5.0) * 6.0 + t * 14.0, -t * 44.0), 5.0 + t * 8.0, Color(DIM, 0.22 * (1.0 - t)))
+
+
+## Someone on foot with a bundle.
+func _walker(g: CanvasItem, at: Vector2, who: int, bundle: Color, left := false) -> void:
+	var step := int(clock * 6.0 + who) % 2
+	var coat: Color = COATS[posmod(who, COATS.size())]
+	icon_on(g, "walk1" if step == 0 else "walk2", at - Vector2(14, 34), 4.0, coat)
+	if bundle.a > 0.0:
+		g.draw_rect(Rect2(at + Vector2(4 if left else -18, -28), Vector2(14, 14)), bundle)
+
+
+## The two ends of the short path between neighbours.
+func lane_ends(l: Dictionary) -> Array:
+	var a := Rect2(lab.node_by_id(l.a).pos, NS)
+	var b := Rect2(lab.node_by_id(l.b).pos, NS)
+	var out := [Vector2.ZERO, Vector2.ZERO]
+	for i in 2:  # across, then down
+		var lo := maxf(a.position[i], b.position[i])
+		var hi := minf(a.end[i], b.end[i])
+		if hi >= lo:
+			out[0][i] = (lo + hi) * 0.5
+			out[1][i] = (lo + hi) * 0.5
+		else:
+			out[0][i] = hi if a.position[i] < b.position[i] else lo
+			out[1][i] = lo if a.position[i] < b.position[i] else hi
+	return out
 
 
 func _paint() -> void:
@@ -1133,8 +1199,8 @@ func _paint() -> void:
 			var wait := 0.5 + 0.5 * sin(clock * 5.0)
 			draw_circle(lab.out_port(n), PORT_R + 4 + wait * 8, Look.INK)
 			draw_circle(lab.out_port(n), PORT_R - 1 + wait * 5, seen[n.id].col)
-	if held and (mode == "wire" or (mode == "node" and moved)):
-		_lengths()
+	if held and mode == "node" and moved:
+		_reach()
 
 	for d in puffs:
 		for i in 8:
@@ -1180,14 +1246,19 @@ func _see() -> void:
 	order.sort_custom(func(a, b): return a.id < b.id)
 	for n in order:
 		counts[n.kind] = counts.get(n.kind, 0) + 1
-		seen[n.id] = {"title": "%s %s" % [Lab.KINDS[n.kind].name, Lab.roman(counts[n.kind])], "outs": 0, "step": lab.in_step(n), "tier": lab.combo_tier(n), "col": DIM, "note": ""}
-		if seen[n.id].tier > 0:
-			seen[n.id].note = "%s x%s" % [lab.combo_name(n), mult(lab.combo(n))]
-			if not seen[n.id].step:
-				seen[n.id].note += "  %d off" % roundi(lab.spread(n))
+		seen[n.id] = {"title": "%s %s" % [Lab.KINDS[n.kind].name, Lab.roman(counts[n.kind])], "outs": 0, "step": lab.thriving(n), "col": DIM, "note": ""}
+		if lab.bonus(n) > 1.04:
+			seen[n.id].note = "%sx%s" % ["thriving " if lab.thriving(n) else "", mult(lab.bonus(n))]
 		var o: Array = lab.offers(n)
 		if not o.is_empty():
 			seen[n.id].col = Panels.good_col(o[0])
+	trodden = lab.lanes
+	if lifting:  # what it would share from here
+		trodden = lab.find_lanes()
+		for l in trodden:
+			l.rate = 1.0
+	for l in trodden:
+		seen[l.a].outs += 1
 	ways = {}
 	for l in lab.links:
 		seen[l.a].outs += 1
@@ -1240,7 +1311,7 @@ func _hint() -> void:
 		text(r.position + Vector2(18, 28), t, 20, TEXT, 0, r.size.x - 24)
 
 
-## Flagstones, their joints on the grid that buildings snap to. The cells show while you drag.
+## Dark grass with a few tufts. The cells that buildings snap to show while you drag.
 func _floor(g: CanvasItem) -> void:
 	g.draw_rect(Rect2(Vector2.ZERO, vs), Look.ROOM)
 	if zoom < 0.4:
@@ -1249,23 +1320,22 @@ func _floor(g: CanvasItem) -> void:
 	if mode == "node" and moved:
 		var x := snappedf(view.position.x, GRID)
 		while x < view.end.x:
-			g.draw_line(Vector2((x - cam.x) * zoom, 0), Vector2((x - cam.x) * zoom, vs.y), Color(Look.JOINT, 0.75), 1.5)
+			g.draw_line(Vector2((x - cam.x) * zoom, 0), Vector2((x - cam.x) * zoom, vs.y), Color(Look.JOINT, 0.8), 1.5)
 			x += GRID
 		var y := snappedf(view.position.y, GRID)
 		while y < view.end.y:
-			g.draw_line(Vector2(0, (y - cam.y) * zoom), Vector2(vs.x, (y - cam.y) * zoom), Color(Look.JOINT, 0.75), 1.5)
+			g.draw_line(Vector2(0, (y - cam.y) * zoom), Vector2(vs.x, (y - cam.y) * zoom), Color(Look.JOINT, 0.8), 1.5)
 			y += GRID
-	var row := floori(view.position.y / 160.0)
-	while row * 160.0 < view.end.y:
-		var y0 := (row * 160.0 - cam.y) * zoom
-		g.draw_line(Vector2(0, y0), Vector2(vs.x, y0), Look.JOINT, 3.0)
-		var off := 120.0 if posmod(row, 2) == 1 else 0.0
-		var i := floori((view.position.x - off) / 240.0)
-		while i * 240.0 + off < view.end.x:
-			var x0 := (i * 240.0 + off - cam.x) * zoom
-			g.draw_line(Vector2(x0, y0), Vector2(x0, y0 + 160.0 * zoom), Look.JOINT, 3.0)
-			i += 1
-		row += 1
+	for cy in range(floori(view.position.y / 110.0), ceili(view.end.y / 110.0)):
+		for cx in range(floori(view.position.x / 110.0), ceili(view.end.x / 110.0)):
+			var h := hash(Vector2i(cx, cy))
+			var at := (Vector2(cx * 110.0 + h % 90, cy * 110.0 + (h >> 8) % 90) - cam) * zoom
+			var s := (5.0 + (h >> 16) % 4) * zoom
+			if h % 7 == 0:
+				g.draw_circle(at, s, Look.JOINT.lightened(0.05))
+				continue
+			for b in [-1.0, 0.0, 1.0]:
+				g.draw_line(at + Vector2(b * s * 0.8, 0), at + Vector2(b * s * 1.5, -s * (2.0 - absf(b) * 0.6)), Look.JOINT, 2.5 * zoom)
 
 
 func _loose_wire() -> void:
@@ -1287,32 +1357,20 @@ func _loose_wire() -> void:
 	draw_circle(to, 7, col)
 
 
-## While you move or wire a machine, the wires that matter show how long they are.
-func _lengths() -> void:
-	var ends := {}
-	if mode == "node":
-		ends[held.id] = true
-		for l in lab.links:
-			if l.a == held.id:
-				ends[l.b] = true
-	else:
-		var t = node_at(world(finger))
-		if t == null:
-			t = in_port_at(world(finger))
-		if t and t.id != held.id and lab.can_link(held, t) == "":
-			ends[t.id] = true
-			_plate(Look.along(Look.trace(lab.out_port(held), lab.in_port(t), Lab.STUB), 0.5), str(roundi(Lab.trace_len(lab.out_port(held), lab.in_port(t)))), false)
-	for l in lab.links:
-		if ends.has(l.b):
-			_plate(Look.along(wire_points(l), 0.5), str(roundi(lab.wire_len(l))), lab.in_step(lab.node_by_id(l.b)))
-
-
-func _plate(at: Vector2, t: String, good: bool) -> void:
-	var k := clampf(1.0 / zoom, 1.0, 2.0)
-	var h := 20.0 * k
-	var w := Look.big_width(t, h) + 18.0 * k
-	draw_rect(Rect2(at - Vector2(w, h + 14 * k) * 0.5, Vector2(w, h + 14 * k)), GOLD if good else Look.SLAB)
-	Look.big(self, at - Vector2(w * 0.5, h * 0.5), t, h, Look.INK if good else TEXT, 1, w)
+## While you move a building: a glow round everyone it would share with from here.
+func _reach() -> void:
+	var lit := {}
+	for l in trodden:
+		if l.a == held.id:
+			lit[l.b] = true
+		elif l.b == held.id:
+			lit[l.a] = true
+	for id in lit:
+		draw_rect(Rect2(lab.node_by_id(id).pos, NS).grow(8), GOLD, false, 5.0)
+	# and, dimly, whoever it could
+	for n in lab.nodes:
+		if n.id != held.id and not lit.has(n.id) and (Lab.helps(held, n) or Lab.helps(n, held)):
+			draw_rect(Rect2(n.pos, NS).grow(8), Color(GOLD, 0.35), false, 3.0)
 
 
 func _node(g: CanvasItem, id: int) -> void:
@@ -1328,7 +1386,11 @@ func _node(g: CanvasItem, id: int) -> void:
 	if zoom > 0.3:
 		g.draw_colored_polygon(Look.body(kd.body, Rect2(r.position + (Vector2(14, 18) if lifted else Vector2(7, 9)), NS)), Look.SHADE)
 	var shape := Look.body(kd.body, r)
-	g.draw_colored_polygon(shape, Look.SLAB)
+	Look.crown(g, kd.body, NS.x, col, lab.run.get(n.id, 0.0) > 0.0)
+	if kd.body in ["house", "anvil", "gate"]:
+		g.draw_rect(Rect2(0, 12, NS.x, NS.y - 12), Look.SLAB)
+	else:
+		g.draw_colored_polygon(shape, Look.SLAB)
 	if flash.has(n.id):
 		shape.append(shape[0])
 		g.draw_polyline(shape, BAD, 5, true)
@@ -1358,6 +1420,8 @@ func _node(g: CanvasItem, id: int) -> void:
 			icon_on(g, Panels.good_icon(out), Vector2(x + 2, r.position.y + 59), 2, Panels.good_col(out))
 			line = per(run * lab.make_yield(n))
 			text_on(g, Vector2(x + 30, r.position.y + 74), line, 19, DIM)
+		elif kd.mode == "home":
+			text_on(g, Vector2(x, r.position.y + 74), Lab.recipe_name(n.recipe), 19, DIM, 0, w)
 		else:
 			text_on(g, Vector2(x, r.position.y + 74), "%s/s%s" % [fmt(run, true), " weight" if kd.mode == "market" else ""], 19, DIM)
 		text_on(g, Vector2(x, r.position.y + 102), why if why != "" else "full tilt", 17, BAD if why == "not joined" or why.begins_with("needs") else GOLD if why != "" else DIM, 0, w)
@@ -1367,18 +1431,26 @@ func _node(g: CanvasItem, id: int) -> void:
 		g.draw_rect(Rect2(r.position.x + 56 - tw * 0.5, r.position.y + 98, tw, 28), Look.INK)
 		Look.big(g, Vector2(r.position.x + 56 - tw * 0.5, r.position.y + 103), t, 18, GOLD, 1, tw)
 
-	if v.tier > 0 and zoom < 0.5:
-		# too small to read: a gold edge means harmony
+	if v.note != "" and zoom < 0.5:
+		# too small to read: a gold edge means it thrives
 		if v.step:
-			g.draw_rect(Rect2(r.position + Vector2(24, -16), Vector2(NS.x - 48, 16)), GOLD)
-	elif v.tier > 0:
-		var good: bool = v.step
-		var t: String = v.note
-		var bw := Look.big_width(t, 17) + 22
-		var br := Rect2(r.position.x + 24, r.position.y - 20, bw, 33)
-		g.draw_rect(br, Look.SLAB)
-		g.draw_rect(br.grow(-3), GOLD if good else Look.SLAB)
-		Look.big(g, br.position + Vector2(11, 8), t, 17, Look.INK if good else GOLD)
+			g.draw_rect(Rect2(Vector2(24, -6), Vector2(NS.x - 48, 14)), GOLD)
+	elif v.note != "":
+		var bw := Look.big_width(v.note, 17) + 20
+		var br := Rect2(8, -18, bw, 30)
+		g.draw_rect(br, GOLD if v.step else Look.INK)
+		Look.big(g, br.position + Vector2(10, 7), v.note, 17, Look.INK if v.step else GOLD)
+	if zoom >= 0.4:
+		# its wants hang from the eaves: bright when someone brings them
+		var m: Dictionary = lab.met.get(n.id, {})
+		var i := 0
+		for item in Lab.wants(n):
+			var at := Vector2(NS.x - 30 - (Lab.wants(n).size() - 1 - i) * 38, NS.y + 2)
+			var ok: bool = m.get(item, 0.0) >= 0.95
+			g.draw_circle(at, 18, GOLD if ok else Look.WELL)
+			g.draw_circle(at, 15, Look.INK)
+			icon_on(g, Panels.good_icon(item), at - Vector2(8, 8), 2, Panels.good_col(item) if ok else Look.WELL.lightened(0.16))
+			i += 1
 
 	if Lab.has_in(n):
 		var p: Vector2 = Vector2(0, NS.y * 0.5)
@@ -1479,7 +1551,7 @@ func _tray() -> void:
 		var over := finger.y >= y0
 		if over:
 			draw_rect(Rect2(0, y0, vs.x, tray), BAD)
-		big(Vector2(0, y0 + 24), "Tear down %s" % seen[held.id].title, 32, Look.INK if over else TEXT, 1, vs.x)
+		big(Vector2(0, y0 + 24), "Remove %s" % seen[held.id].title, 32, Look.INK if over else TEXT, 1, vs.x)
 		text(Vector2(0, y0 + 92), "Drop it here to remove it.", 21, Look.INK if over else DIM, 1, vs.x)
 		return
 	var tabs := nav()

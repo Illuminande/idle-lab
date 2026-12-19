@@ -7,11 +7,11 @@ const SKILLS := {
 	"mining": {"name": "Mining", "col": "#79c7ba", "icon": "vein", "opens": 0},
 	"forging": {"name": "Smithing", "col": "#e0976a", "icon": "smithy", "opens": 0},
 	"uploading": {"name": "Trading", "col": "#e0cb8f", "icon": "uplink", "opens": 0},
-	"farming": {"name": "Farming", "col": "#9cc07a", "icon": "field", "opens": 20},
-	"crafting": {"name": "Crafting", "col": "#c9a27e", "icon": "carpenter", "opens": 40},
-	"cooking": {"name": "Cooking", "col": "#d98f8f", "icon": "bakery", "opens": 60},
-	"scholarship": {"name": "Scholarship", "col": "#8fb0de", "icon": "library", "opens": 100},
-	"delving": {"name": "Delving", "col": "#ad9be0", "icon": "lodge", "opens": 150},
+	"farming": {"name": "Farming", "col": "#9cc07a", "icon": "field", "opens": 0},
+	"crafting": {"name": "Crafting", "col": "#c9a27e", "icon": "carpenter", "opens": 12},
+	"cooking": {"name": "Cooking", "col": "#d98f8f", "icon": "bakery", "opens": 20},
+	"scholarship": {"name": "Scholarship", "col": "#8fb0de", "icon": "library", "opens": 60},
+	"delving": {"name": "Delving", "col": "#ad9be0", "icon": "lodge", "opens": 110},
 }
 
 ## name, value in gold, weight, colour, icon, how much study it is worth (0 = a little, from its value)
@@ -111,7 +111,34 @@ const RECIPES := {
 	"dragon": {"kind": "lodge", "lv": 75, "time": 20000.0, "in": {"starblade": 6, "elixir": 24, "pie": 60}, "out": "coffer4", "name": "Dragon's Hoard"},
 }
 
-## mode: craft (recipes), finish (marks goods that pass), hub, market, study, tavern.
+## Who lives in a cottage, and what they buy there each second. Four different goods, and
+## each one more that arrives makes them pay better for all of them.
+const HOMES := {
+	"small": {"name": "Smallholders", "kind": "cottage", "lv": 1, "in": {"logs": 0.2, "wheat": 0.2, "copper": 0.15, "planks": 0.15}},
+	"town": {"name": "Townsfolk", "kind": "cottage", "lv": 10, "in": {"bread": 0.3, "ale": 0.15, "cloth": 0.1, "tools": 0.04}},
+	"trade": {"name": "Merchants", "kind": "cottage", "lv": 20, "in": {"ale": 0.5, "barrel": 0.15, "statue": 0.25, "book": 0.2}},
+	"gentry": {"name": "Gentry", "kind": "cottage", "lv": 35, "in": {"shield": 0.3, "cloak": 0.25, "salve": 0.3, "sword": 0.12}},
+	"court": {"name": "The Court", "kind": "cottage", "lv": 60, "in": {"tapestry": 0.3, "elixir": 0.15, "chart": 0.6, "crown": 0.04}},
+}
+
+## What each building would like from the others. A neighbour that makes it hands it over.
+## None of these is also an ingredient there, so there is no doubt what a good is for.
+const WANTS := {
+	"vein": ["logs", "bread", "tools"], "quarry": ["planks", "ale", "tools"],
+	"forge": ["logs", "ale", "stone"], "kiln": ["stone", "bread", "tools"], "smithy": ["coal", "ale", "parchment"],
+	"uplink": ["planks", "bread", "barrel"], "packer": ["planks", "cloth", "ale"], "guildhall": ["ale", "book", "cloak"],
+	"field": ["planks", "bread", "tools"], "coppice": ["bread", "ale", "tools"], "pasture": ["planks", "herbs", "bread"],
+	"carpenter": ["coal", "ale", "tools"], "loom": ["planks", "herbs", "bread"], "mason": ["planks", "ale", "tools"],
+	"polisher": ["stone", "cloth", "ale"], "engraver": ["coal", "bread", "parchment"], "gilder": ["salve", "book", "pie"],
+	"mill": ["planks", "stone", "ale"], "bakery": ["logs", "stone", "barrel"], "brewhouse": ["logs", "coal", "barrel"],
+	"tavern": ["logs", "cloth", "barrel"], "scribe": ["coal", "cloth", "bread"], "library": ["planks", "coal", "cloth"],
+	"lodge": ["cloth", "barrel", "book"],
+}
+## How much of a wanted good a plain building gets through in a second.
+const USE := {"logs": 0.08, "stone": 0.06, "coal": 0.08, "planks": 0.04, "bread": 0.015, "ale": 0.012, "cloth": 0.012,
+	"herbs": 0.02, "parchment": 0.04, "barrel": 0.005, "tools": 0.005, "book": 0.006, "cloak": 0.001, "salve": 0.001, "pie": 0.001}
+
+## mode: craft (recipes), finish (marks goods that pass), hub, market, home, study, tavern.
 ## "lv" is the skill level that unlocks it; "cap" is how much it handles a second.
 const KINDS := {
 	"vein": {"name": "Mine", "mode": "craft", "skill": "mining", "lv": 1, "cost": 15.0, "body": "rock", "info": "Digs ore. Better seams open as Mining grows."},
@@ -120,6 +147,7 @@ const KINDS := {
 	"kiln": {"name": "Charcoal Kiln", "mode": "craft", "skill": "forging", "lv": 5, "cost": 300.0, "body": "anvil", "info": "Turns logs into coal, so your mines can dig something better."},
 	"smithy": {"name": "Smithy", "mode": "craft", "skill": "forging", "lv": 15, "cost": 2500.0, "body": "anvil", "info": "Hammers bars into tools, arms and crowns."},
 	"uplink": {"name": "Market", "mode": "market", "skill": "uploading", "lv": 1, "cost": 60.0, "cap": 1.0, "pay": 1.0, "body": "gate", "info": "Sells anything, but only so much weight a second. Light, dear goods fill it best."},
+	"cottage": {"name": "Cottage", "mode": "home", "skill": "uploading", "lv": 4, "cost": 120.0, "pay": 1.5, "body": "house", "info": "People. They buy four different goods, and pay more the more of them they get."},
 	"packer": {"name": "Packing House", "mode": "finish", "skill": "uploading", "lv": 20, "cost": 12000.0, "cap": 0.8, "mod": 8, "body": "gate", "info": "Packs goods to half their weight. Nothing more can be done to them after."},
 	"guildhall": {"name": "Guildhall", "mode": "market", "skill": "uploading", "lv": 40, "cost": 2.0e6, "cap": 0.7, "pay": 2.0, "finished": true, "body": "gate", "info": "Pays double, but only for goods that were polished, engraved or gilded."},
 	"hub": {"name": "Crossroads", "mode": "hub", "skill": "uploading", "lv": 8, "cost": 150.0, "cap": 12.0, "body": "gate", "free": true, "info": "Joins and splits lines. Takes up to 8 in and 8 out."},
@@ -148,7 +176,7 @@ const MODS := [[1, "Polished", 1.6, 1.0], [2, "Engraved", 2.0, 1.0], [4, "Gilded
 const PERK_LV := [5, 20, 45, 80, 12, 35, 65, 28, 55, 90]
 const PERKS := {
 	"mining": [["Softer Seams", "spd", 0.25], ["Pit Ponies", "spd", 0.3], ["Deep Shafts", "spd", 0.4], ["Bones of the Hill", "yield", 0.5], ["Timber Props", "cost", 0.85], ["Third Line", "lines", 1], ["Night Candles", "xp", 0.25], ["Canary Cages", "xp", 0.15], ["Ore Washing", "yield", 0.25], ["Dowsing Rods", "find", 0.5]],
-	"forging": [["Bigger Bellows", "spd", 0.25], ["Hard Anvils", "spd", 0.3], ["Four Hammers", "four", 1], ["Master's Mark", "yield", 0.5], ["Apprentices", "cost", 0.85], ["Slag Sorting", "yield", 0.25], ["Water Hammer", "spd", 0.5], ["Journeymen", "xp", 0.15], ["Trade Secrets", "xp", 0.25], ["White Heat", "spd", 0.6]],
+	"forging": [["Bigger Bellows", "spd", 0.25], ["Hard Anvils", "spd", 0.3], ["Good Neighbours", "four", 1], ["Master's Mark", "yield", 0.5], ["Apprentices", "cost", 0.85], ["Slag Sorting", "yield", 0.25], ["Water Hammer", "spd", 0.5], ["Journeymen", "xp", 0.15], ["Trade Secrets", "xp", 0.25], ["White Heat", "spd", 0.6]],
 	"uploading": [["Honest Scales", "pay", 0.2], ["Wider Stalls", "cap", 0.3], ["Second Gatehouse", "all", 0.1], ["Royal Charter", "pay", 0.6], ["Handcarts", "cap", 0.25], ["Letters of Credit", "pay", 0.25], ["Harbour Rights", "cap", 0.5], ["Haggling", "xp", 0.2], ["Banner Days", "pay", 0.3], ["Free City", "all", 0.25]],
 	"farming": [["Crop Rotation", "spd", 0.25], ["Heavy Plough", "spd", 0.3], ["Windbreaks", "yield", 0.3], ["Full Barns", "yield", 0.5], ["Common Land", "cost", 0.85], ["Good Muck", "yield", 0.25], ["Ox Teams", "spd", 0.5], ["Almanac", "xp", 0.2], ["Seed Saving", "spd", 0.4], ["Harvest Home", "all", 0.15]],
 	"crafting": [["Sharp Saws", "spd", 0.25], ["Treadle Lathe", "spd", 0.3], ["Pattern Books", "yield", 0.3], ["Guild of Crafts", "pay", 0.4], ["Offcuts", "cost", 0.85], ["Fine Grit", "spd", 0.35], ["Steady Hands", "yield", 0.4], ["Apprentice Pieces", "xp", 0.2], ["Workshop Songs", "spd", 0.4], ["Masterworks", "pay", 0.5]],
@@ -163,7 +191,7 @@ const OLD_LORE := {"veins1": "mining0", "taps": "mining5", "veins2": "mining2", 
 ## tier 1 common .. 4 legendary. "from": the skill that turns it up, or nothing for coffers only.
 const RELICS := {
 	"antenna": {"name": "Echo Shell", "tier": 2, "icon": "shell", "from": "uploading", "one_in": 6.0e5, "fx": {"teach": 0.2}, "info": "Trading also trains Mining and Smithing, for 20% of the XP."},
-	"prism": {"name": "Twinned Crystal", "tier": 3, "icon": "gem", "from": "mining", "one_in": 3.0e7, "fx": {"join": 0.5}, "info": "Workshops fed by two or more lines run another 0.5x faster."},
+	"prism": {"name": "Twinned Crystal", "tier": 3, "icon": "gem", "from": "mining", "one_in": 3.0e7, "fx": {"join": 0.5}, "info": "Buildings with two or more wants met run another 0.5x faster."},
 	"ember": {"name": "Ember of the First Forge", "tier": 3, "icon": "flame", "from": "forging", "one_in": 5.0e7, "fx": {"grow": 0.3}, "info": "Growing a building costs 30% less."},
 	"fuse": {"name": "Bottled Storm", "tier": 4, "icon": "potion", "from": "mining", "one_in": 5.0e8, "fx": {"all": 0.4}, "info": "Everything runs 40% faster. Keep the cork in."},
 	"nail": {"name": "Horseshoe Nail", "tier": 1, "icon": "arms", "fx": {"spd:forging": 0.1}, "info": "Smithing runs 10% faster."},

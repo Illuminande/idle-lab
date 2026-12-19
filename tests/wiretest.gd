@@ -127,61 +127,60 @@ func _run() -> void:
 	tap(main.nav_rect(0).get_center())
 	if out_dir != "":
 		await shot(out_dir + "/g2.png")
-	await press("buy", "vein")
+	await press("tab", "farming")
+	if out_dir != "":
+		await shot(out_dir + "/g2b.png")
+	while lab.credits < lab.cost("coppice"):
+		main._process(0.05)
+	await press("buy", "coppice")
 	for i in 10:
 		main._process(0.05)
 	var v2 = lab.nodes[-1]
-	check(lab.guide == 3 and v2.kind == "vein", "step 3: a second Mine (%s)" % v2.pos)
+	check(lab.guide == 3 and v2.kind == "coppice", "step 3: a Coppice (%s)" % v2.pos)
 	if out_dir != "":
 		await shot(out_dir + "/g3.png")
-	drag(out_of.call(v2), out_of.call(v1))
-	check(lab.links.size() == 2, "mine -> mine refused (%s)" % main.toast)
-	drag(out_of.call(v2), scr(f) + Vector2(4, NS.y * 0.5))
-	main._process(0.02)
-	check(lab.guide == 4 and lab.combo(f) == 1.5, "step 4: two lines, x1.5")
-	if out_dir != "":
-		await shot(out_dir + "/g4.png")
 	# halfway through a drag it already sits on the grid
 	var spot2: Vector2 = main.screen(main._guide_spot() + NS * 0.5)
+	var aim: Vector2 = main._guide_spot()
 	touch(mid_of.call(v2), true)
 	slide(0, mid_of.call(v2) + Vector2(33, 27))
 	slide(0, spot2 + Vector2(9, -11))
-	check(v2.pos == main._guide_spot(), "it snaps to the cell under the finger")
+	check(v2.pos == aim, "it snaps to the cell under the finger")
 	if out_dir != "":
-		await shot(out_dir + "/g4b.png")
+		await shot(out_dir + "/g3b.png")
 	touch(spot2 + Vector2(9, -11), false)
 	main._process(0.02)
-	check(lab.in_step(f) and lab.combo(f) == 2.0 and lab.guide == 5, "step 5: harmony, x2 (%s)" % main.toast)
+	check(lab.guide == 4 and is_equal_approx(lab.bonus(f), 1.5) and is_equal_approx(lab.bonus(v1), 1.5), "step 4: both have their logs (%s)" % main.toast)
 	if out_dir != "":
-		await shot(out_dir + "/g5.png")
+		await shot(out_dir + "/g4.png")
 	tap(mid_of.call(f))
 	main._process(0.02)
-	check(lab.guide == 6, "step 6: looked inside")
+	check(lab.guide == 5, "step 5: looked inside")
 	if out_dir != "":
-		await shot(out_dir + "/g6.png")
+		await shot(out_dir + "/g5.png")
 	tap(Vector2(700, main.top + 2))
 	main._process(0.02)
-	check(lab.guide == 7, "step 7: closed it")
+	check(lab.guide == 6, "step 6: closed it")
 	if out_dir != "":
 		await shot(out_dir + "/g7.png")
 	tap(Vector2(100, main.top - 40))
 	main._process(0.02)
-	check(lab.guide == 8 and main.nav().size() == 3, "step 8: skills seen, Orders appears")
+	check(lab.guide == 7 and main.nav().size() == 3, "step 7: skills seen, Orders appears")
 	if out_dir != "":
 		await shot(out_dir + "/g8.png")
 	tap(main.nav_rect(1).get_center())
 	main._process(0.02)
-	check(lab.guide == 9 and main.panels.open == "orders", "step 9: orders")
+	check(lab.guide == 8 and main.panels.open == "orders", "step 8: orders")
 	if out_dir != "":
 		await shot(out_dir + "/g9.png")
 	tap(main._guide_button().get_center())
 	check(lab.guide == -1, "done")
 	main.panels.open = ""
 	main._process(0.02)
-	check(lab.links.size() == 3 and lab.rate > 9.0, "it all earns %.1f/s" % lab.rate)
+	check(lab.links.size() == 2 and lab.rate > 7.0, "it all earns %.1f/s" % lab.rate)
 	# duplicate refused
 	drag(out_of.call(v1), mid_of.call(f))
-	check(lab.links.size() == 3, "duplicate refused (%s)" % main.toast)
+	check(lab.links.size() == 2, "duplicate refused (%s)" % main.toast)
 	# dropped on top of another, it slides off
 	var home: Vector2 = v2.pos
 	drag(mid_of.call(v2), mid_of.call(f))
@@ -265,10 +264,10 @@ func _run() -> void:
 			break
 	# a thumb's width off the line still finds it
 	tap(main.screen(spot) + Vector2(0, 34))
-	check(lab.links.size() == 3 and main.picked != null, "tapping near a line picks it")
+	check(lab.links.size() == 2 and main.picked != null, "tapping near a line picks it")
 	await shot(out_dir + "/02c_cut.png")
 	tap(main.cut_button())
-	check(lab.links.size() == 2 and main.picked == null, "the cut button cuts it (%s)" % main.toast)
+	check(lab.links.size() == 1 and main.picked == null, "the cut button cuts it (%s)" % main.toast)
 
 	# pull a line's end off: dropped back it stays, dropped on the floor it is cut
 	var pl: Dictionary = lab.links[0]
@@ -276,11 +275,11 @@ func _run() -> void:
 	var grab: Vector2 = main.screen(lab.in_port(into))
 	var src: int = pl.a
 	drag(grab, grab + Vector2(30, 30))
-	check(lab.links.size() == 2, "a small tug puts the line back")
+	check(lab.links.size() == 1, "a small tug puts the line back")
 	tap(grab)
-	check(lab.links.size() == 2 and main.picked != null, "tapping the end picks the line")
+	check(lab.links.size() == 1 and main.picked != null, "tapping the end picks the line")
 	tap(main.cut_button())
-	check(lab.links.size() == 1, "cut from the end")
+	check(lab.links.size() == 0, "cut from the end")
 	lab.link(lab.node_by_id(src), into)
 	var sum0: int = lab.links.size()
 	drag(grab, main.screen(Vector2(40, 1010)))
@@ -432,7 +431,7 @@ func _run() -> void:
 	main.panels.open = ""
 
 	main.panel_action("sample", null)
-	check(main.testing and main.lab.nodes.size() > 25, "the two-week works opens")
+	check(main.testing and main.lab.nodes.size() > 15, "the two-week works opens")
 	main.panel_action("test_off", null)
 	check(not main.testing and main.lab.nodes.size() < 16, "and closes again")
 	lab = main.lab

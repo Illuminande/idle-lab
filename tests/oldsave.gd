@@ -2,6 +2,13 @@ extends SceneTree
 ## Loads a save written by version 1.0.0 (tests/save_v1.json) and checks nothing is lost.
 const Lab = preload("res://scripts/lab.gd")
 
+func _again(lab) -> bool:
+	var d: Dictionary = JSON.parse_string(JSON.stringify(lab.to_dict()))
+	var b := Lab.new()
+	b.from_dict(d)
+	return d.v == 4 and absf(b.credits - lab.credits) < 1.0
+
+
 func _init() -> void:
 	var d: Dictionary = JSON.parse_string(FileAccess.get_file_as_string("res://tests/save_v1.json"))
 	d.nodes[0].name = "Patience"  # 1.1.0 saved names; they are ignored now
@@ -25,7 +32,7 @@ func _init() -> void:
 	var l3 := Lab.new()
 	l3.from_dict(d3)
 	for pair in [["tiers no weaker", l3.nodes.all(func(n): return Lab.power(n.kind, n.tier) >= 5.0)], ["hands paid back", l3.credits >= d.credits + 130000.0],
-			["early lore kept", l3.has_perk("forging9") and l3.kept.size() == 1], ["no tutorial forced", l3.guide == -1]]:
+			["early lore kept", l3.has_perk("forging9") and l3.kept.size() == 1], ["no tutorial forced", l3.guide == -1], ["saves as 4, gift only once", _again(l3)]]:
 		print("PASS " if pair[1] else "FAIL ", pair[0])
 		bad += 0 if pair[1] else 1
 	var before := lab.credits

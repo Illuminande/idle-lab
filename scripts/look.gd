@@ -1,12 +1,13 @@
 extends RefCounted
 ## Colours, lettering and shapes.
 ##
-## An arcane workshop at night: the stone floor is nearly dark and gold is kept for
+## A village at night: the ground is nearly dark, and gold is kept for lit windows and for
 ## things you can press or have earned.
 ## Rune stones take on colour as a skill grows, the way heated metal and thin films do.
 
-const ROOM := Color("#16130f")
-const JOINT := Color("#221d17")   # gaps between the flagstones
+const ROOM := Color("#15150f")    # grass at night
+const JOINT := Color("#25251a")   # tufts, and the grid while you drag
+const PATH := Color("#2a2318")    # trodden earth
 const SHADE := Color("#0d0b09")
 const INK := Color("#15110c")     # lettering on light colours, sleeves around ley lines
 const SLAB := Color("#2a241d")    # buildings, panels and the tray
@@ -121,8 +122,52 @@ static func stone(c: CanvasItem, at: Vector2, r: float, col: Color, f: float, ri
 		c.draw_arc(at, r + 6, -PI * 0.5, -PI * 0.5 + TAU * clampf(f, 0, 1), 40, ring, 5.0, true)
 
 
-## A ley line: straight out, one 45 degree run, straight in. Its length is what
-## Lab.trace_len works out, so wires that look matched are matched.
+## Roofs, chimneys and trees, over the top edge of a building. Windows are lit while it works.
+static func crown(c: CanvasItem, kind: String, w: float, col: Color, lit: bool) -> void:
+	var dark := col.lerp(SLAB, 0.62)
+	var pane := GOLD.lightened(0.15) if lit else INK
+	match kind:
+		"house", "anvil":
+			var rise := 38.0 if kind == "house" else 24.0
+			var ch := Rect2(w - 72, -rise - 20, 26, 40) if kind == "house" else Rect2(w - 80, -60, 38, 60)
+			c.draw_rect(ch, WELL)
+			c.draw_rect(Rect2(ch.position - Vector2(4, 0), Vector2(ch.size.x + 8, 7)), WELL.lightened(0.12))
+			c.draw_colored_polygon(PackedVector2Array([Vector2(-12, 14), Vector2(26, -rise), Vector2(w - 26, -rise), Vector2(w + 12, 14)]), dark)
+			c.draw_line(Vector2(26, -rise), Vector2(w - 26, -rise), dark.lightened(0.22), 4.0)
+			for i in [1, 2]:
+				var y := lerpf(-rise, 14, i / 3.0)
+				var x := lerpf(26, -12, i / 3.0)
+				c.draw_line(Vector2(x, y), Vector2(w - x, y), dark.darkened(0.25), 2.5)
+			if kind == "house":
+				for x in [70.0, 122.0]:
+					c.draw_rect(Rect2(x - 4, -22, 26, 24), dark.darkened(0.35))
+					c.draw_rect(Rect2(x, -18, 18, 17), pane)
+					c.draw_line(Vector2(x + 9, -18), Vector2(x + 9, -1), dark.darkened(0.35), 3.0)
+		"gate":
+			# a striped awning, the kind every market hangs out
+			var n := 10
+			for i in n:
+				var x := -8.0 + i * (w + 16) / n
+				var s := col.lerp(SLAB, 0.45) if i % 2 == 0 else WELL.lightened(0.14)
+				c.draw_rect(Rect2(x, -24, (w + 16) / n + 0.5, 32), s)
+				c.draw_circle(Vector2(x + (w + 16) / n * 0.5, 8), (w + 16) / n * 0.5, s)
+		"hedge":
+			for t in [[30.0, 20.0], [58.0, 28.0], [w - 70, 24.0], [w - 36, 32.0]]:
+				var g := dark.darkened(0.12)
+				c.draw_rect(Rect2(t[0] - 3, -6, 6, 16), WELL)
+				c.draw_circle(Vector2(t[0], -t[1] * 0.6), t[1] * 0.55, g)
+				c.draw_circle(Vector2(t[0] - t[1] * 0.35, -t[1] * 0.35), t[1] * 0.42, g.darkened(0.15))
+		"rock":
+			c.draw_colored_polygon(PackedVector2Array([Vector2(50, 10), Vector2(84, -30), Vector2(112, -14), Vector2(150, -46), Vector2(206, 10)]), SLAB.lightened(0.05))
+			c.draw_colored_polygon(PackedVector2Array([Vector2(150, -46), Vector2(138, -34), Vector2(152, -28), Vector2(166, -30)]), dark)
+
+
+## Where a chimney lets out its smoke, or nowhere.
+static func chimney(kind: String, w: float) -> Vector2:
+	return Vector2(w - 59, -62) if kind == "house" else Vector2(w - 61, -64) if kind == "anvil" else Vector2.INF
+
+
+## A path: straight out, one 45 degree run, straight in.
 static func trace(a: Vector2, b: Vector2, stub: float) -> PackedVector2Array:
 	var p := a + Vector2(stub, 0)
 	var q := b - Vector2(stub, 0)

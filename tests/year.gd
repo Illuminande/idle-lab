@@ -1,6 +1,6 @@
 extends SceneTree
 ## Dev-only: plays a whole year. A keen first evening, then a few visits a day.
-## Args: visits-per-day, max-days, seed, matched|loose
+## Args: visits-per-day, max-days, seed, near|apart
 const Lab = preload("res://scripts/lab.gd")
 const Data = preload("res://scripts/data.gd")
 const GOALS := {
@@ -22,7 +22,7 @@ func _initialize() -> void:
 	var lab = Lab.new()
 	lab.rng.seed = int(a[2]) if a.size() > 2 else 1
 	lab.start()
-	lab.matched = a.size() <= 3 or a[3] == "matched"
+	lab.all_near = a.size() <= 3 or a[3] != "apart"
 	lab.link(lab.nodes[0], lab.nodes[1])
 	lab.link(lab.nodes[1], lab.nodes[2])
 	lines["mining"] = ["copper", lab.nodes[1]]
@@ -82,9 +82,27 @@ func play(lab) -> void:
 	if best != lab.slotted:
 		lab.slotted = best.duplicate()
 		lab.refresh_fx()
-	# the second mine of the tutorial
-	if lab.nodes.size() == 3 and lab.credits >= lab.cost("vein"):
-		lab.link(lab.buy("vein", Vector2(40, 640)), lab.nodes[1])
+	# the coppice of the tutorial, then a cottage for the best people it can serve
+	if lab.nodes.size() == 3 and lab.credits >= lab.cost("coppice"):
+		lab.buy("coppice", Vector2(40, 640))
+	if lab.kind_open("cottage"):
+		if not lines.has("home"):
+			if lab.credits > lab.cost("cottage") * 2:
+				lines["home"] = ["small", lab.buy("cottage", Vector2(90000, 0))]
+				taps += 3
+		else:
+			var home = lines["home"][1]
+			var pick := ""
+			var most := -1.0
+			for h in Data.HOMES:
+				if lab.recipe_open(h):
+					home.recipe = h
+					lab.solve()
+					if lab.rate > most:
+						most = lab.rate
+						pick = h
+			home.recipe = pick
+			lab.dirty = true
 	# a line for every skill, swapped for a better good when one opens
 	for s in GOALS:
 		if not lab.skill_open(s):

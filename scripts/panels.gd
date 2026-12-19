@@ -59,14 +59,30 @@ func height() -> float:
 		"skills":
 			return 80 + m.lab.shown_skills().size() * 116 + 60
 		"node":
-			return 830
+			return _node_height()
 		"menu":
-			return 900
+			return 932
 		"news":
 			return 690
 		"away":
 			return 290 + 40.0 * _away_lines().size()
 	return 0.0
+
+
+func _node_height() -> float:
+	var n = m.lab.node_by_id(node_id)
+	if n == null:
+		return 0.0
+	var rs := Lab.recipes_of(n.kind).size()
+	var h := 138.0 + (ceilf(rs / 3.0) * 86 + 8 if rs > 1 else 76.0)
+	match Lab.KINDS[n.kind].mode:
+		"craft":
+			h += 50.0 * (Data.RECIPES[n.recipe].in.size() + 1) + 34
+		"home":
+			pass
+		_:
+			h += 30 + 50.0 * clampi(m.lab.got_in.get(n.id, {}).size(), 0, 4)
+	return h + (74 + 44.0 * Lab.wants(n).size()) + (200 if not Lab.KINDS[n.kind].has("free") else 100)
 
 
 func rect() -> Rect2:
@@ -238,8 +254,8 @@ func _node(r: Rect2) -> void:
 			var ok: bool = lab.recipe_open(id)
 			var now: bool = n.recipe == id
 			m.draw_rect(c, m.GOLD if now else Look.WELL)
-			_good(c.position + Vector2(34, 38), Data.RECIPES[id].out, 24, ok)
-			m.text(c.position + Vector2(66, 46), Lab.recipe_name(id) if ok else "level %d" % Data.RECIPES[id].lv, 19, Look.INK if now else m.TEXT if ok else m.DIM, 0, cw - 70)
+			_good(c.position + Vector2(34, 38), Data.RECIPES[id].out if n.kind != "cottage" else Lab.HOMES[id].in.keys()[-1], 24, ok)
+			m.text(c.position + Vector2(66, 46), Lab.recipe_name(id) if ok else "level %d" % Lab.job(id).lv, 19, Look.INK if now else m.TEXT if ok else m.DIM, 0, cw - 70)
 			_hit(c, "recipe", id)
 		@warning_ignore("integer_division")
 		y += ((rs.size() + 2) / 3) * 86 + 8
@@ -252,10 +268,8 @@ func _node(r: Rect2) -> void:
 		var rc: Dictionary = Data.RECIPES[n.recipe]
 		for i in rc.in:
 			lines.append([i, "%s of %s wanted" % [m.per(got.get(i, 0.0)), m.per(lab.full.get(n.id, 0.0) * rc.in[i])], "in"])
-		if Lab.wants_tools(n):
-			lines.append(["tools", "%s of %s, for 50%% more" % [m.per(got.get("tools", 0.0)), m.per(Lab.TOOL_USE * Lab.power(n.kind, n.tier))], "in"])
 		lines.append([rc.out, m.per(lab.run.get(n.id, 0.0) * lab.make_yield(n)), "out"])
-	else:
+	elif kd.mode != "home":
 		var keys := got.keys()
 		keys.sort_custom(func(a, b): return got[a] > got[b])
 		for key in keys.slice(0, 4):
@@ -280,6 +294,14 @@ func _node(r: Rect2) -> void:
 		m.text(Vector2(x + 54, y + 31), "%s %s" % ["Takes" if l[2] == "in" else "Makes", Lab.key_name(l[0]).to_lower()], 20, m.TEXT)
 		m.text(Vector2(x, y + 31), l[1], 20, m.GOLD if l[2] == "out" else m.DIM, 2, w)
 		y += 50
+	if kd.mode == "craft" and n.kind != "lodge":
+		var fans := []
+		for k in Lab.KINDS:
+			if lab.kind_open(k) and (Data.RECIPES[n.recipe].out in Data.WANTS.get(k, []) or k == "cottage" and Lab.HOMES.keys().any(func(q): return lab.recipe_open(q) and Lab.HOMES[q].in.has(Data.RECIPES[n.recipe].out))):
+				fans.append(Lab.KINDS[k].name)
+		m.text(Vector2(x, y + 20), "Good next to: %s." % ", ".join(fans) if not fans.is_empty() else "Nobody you know wants these next door.", 18, m.GOLD if not fans.is_empty() else m.DIM, 0, w)
+		y += 34
+	_wants(n, x, y + 12, w)
 	var foot := r.end.y - 158
 	var back := "full price, %s gold, back" % m.fmt(lab.refund(n)) if n.made <= 0.0 and n.tier == 1 else "%s gold back" % m.fmt(lab.refund(n))
 	var sure: bool = sure_remove == n.id
@@ -294,6 +316,37 @@ func _node(r: Rect2) -> void:
 	_button(Rect2(x, foot, w * 0.42, 70), "%s: %s" % [word, m.fmt(price)] if lab.can_grow(n) else "As big as it gets", "grow", n.id, lab.can_grow(n) and lab.credits >= price, 22)
 	if joined.size() > 1:
 		_button(Rect2(x + w * 0.42 + 10, foot, w * 0.58 - 10, 70), "Double all %d joined: %s" % [joined.size(), m.fmt(all)], "grow_line", n.id, lab.credits >= all, 22, Color("#79c7ba"))
+
+
+## What it would like, who brings it, and what that is worth.
+func _wants(n: Dictionary, x: float, y: float, w: float) -> void:
+	var lab = m.lab
+	var all: Dictionary = Lab.wants(n)
+	if all.is_empty():
+		return
+	var home: bool = n.kind == "cottage"
+	m.draw_rect(Rect2(x, y, w, 3), RULE)
+	m.big(Vector2(x, y + 16), ("The more of these, the better they pay" if home else "Thriving" if lab.thriving(n) else "Would like, from next door"), 21, m.GOLD if lab.thriving(n) else m.TEXT)
+	m.big(Vector2(x, y + 16), "x%s" % m.mult(lab.bonus(n)), 24, m.GOLD, 2, w)
+	y += 50
+	for item in all:
+		var have: float = lab.met.get(n.id, {}).get(item, 0.0)
+		_good(Vector2(x + 22, y + 24), item, 20, have > 0.0)
+		m.text(Vector2(x + 54, y + 31), Lab.key_name(item), 20, m.TEXT if have > 0.0 else m.DIM)
+		var from := ""
+		for l in lab.lanes:
+			if l.b == n.id and l.item == item and l.rate > 0.0:
+				from = lab.title(lab.node_by_id(l.a))
+		var say := ""
+		if have >= 0.95:
+			say = "from %s" % from if from != "" else "by line"
+		elif have > 0.0:
+			say = "only %d%% of what it needs" % roundi(have * 100)
+		else:
+			var r: String = lab.recipe_for(item)
+			say = "set %s next to it" % Lab.a_name(Data.RECIPES[r].kind) if lab.recipe_open(r) else "nobody makes these yet"
+		m.text(Vector2(x, y + 31), say, 20, m.GOLD if have >= 0.95 else m.DIM, 2, w)
+		y += 44
 
 
 # ---------------- the planner ----------------
@@ -579,7 +632,8 @@ func _menu(r: Rect2) -> void:
 	var y := r.position.y + 78
 	_button(Rect2(x, y, w, 70), "Show me how it works", "guide_on", null, not m.testing, 23, Color("#79c7ba"))
 	y += 92
-	for l in ["Drag from a coloured point to another building to join them.",
+	for l in ["Stand buildings side by side and they share what they make.",
+			"Drag from a coloured point to join buildings further off.",
 			"Tap a line to cut it, or pull its end off a building.",
 			"To remove a building, tap it and press Remove.",
 			"Work goes on while you're away, up to 24 hours."]:
@@ -594,7 +648,7 @@ func _menu(r: Rect2) -> void:
 		var trial := OS.has_feature("trial")
 		_button(Rect2(x, y + 170, w * 0.5 - 6 if trial else w, 74), "Start a test run", "test_on", null, true, 22)
 		if trial:
-			_button(Rect2(x + w * 0.5 + 6, y + 170, w * 0.5 - 6, 74), "See two weeks in", "sample", null, true, 22, Color("#79c7ba"))
+			_button(Rect2(x + w * 0.5 + 6, y + 170, w * 0.5 - 6, 74), "See a grown village", "sample", null, true, 22, Color("#79c7ba"))
 	else:
 		m.text(Vector2(x, y + 74), "This is a copy. The real works are safe.", 20, m.GOLD)
 		var i := 0
@@ -638,15 +692,15 @@ func _away(r: Rect2) -> void:
 	_button(Rect2(r.position.x + PAD, r.end.y - 92, r.size.x - PAD * 2, 70), "Carry on", "close", null, true, 24)
 
 
-## Shown once to works that were built before 1.4.
+## Shown once to works that were built before 1.5.
 func _news(r: Rect2) -> void:
-	_header(r, "Your works got simpler")
+	_header(r, "Your works became a village")
 	var y := r.position.y + 100
-	for l in ["No more hands to share out. A building that stands is working.",
-			"Lore is gone. Its bonuses now come by themselves as skills level up.",
-			"Growing a building doubles it. It costs more, and one tap can double a whole line.",
-			"Buildings snap to the grid while you drag them.",
-			"What you spent on hands and lore is back in your chest."]:
+	for l in ["Harmony and paired lines are gone. Line length no longer matters.",
+			"Every building wants three goods from the others. Set the right neighbour next to it and they share by themselves.",
+			"Cottages buy four different goods, and pay better the more of them they get.",
+			"New skills open much sooner.",
+			"A day and a half of takings is in your chest, to settle in with."]:
 		m.draw_rect(Rect2(r.position.x + PAD, y - 12, 10, 10), m.GOLD)
 		y += _para(Vector2(r.position.x + PAD + 28, y), l, 22, m.TEXT, r.size.x - PAD * 2 - 28) + 24
 	var w := r.size.x - PAD * 2

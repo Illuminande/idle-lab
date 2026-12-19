@@ -9,6 +9,7 @@ const Data = preload("res://scripts/data.gd")
 const KINDS := Data.KINDS
 const SKILLS := Data.SKILLS
 const ITEMS := Data.ITEMS
+const HOMES := Data.HOMES
 const RECIPES := Data.RECIPES
 const RELICS := Data.RELICS
 
@@ -30,11 +31,12 @@ const OFFLINE_CAP := 86400.0
 const NODE_SIZE := Vector2(250, 128)
 const IN_MAX := 5
 const HUB_LINES := 8
-const STEP_GAP := 32.0       # lines this close in length count as equal
+const NEAR := 90.0           # buildings with a gap no wider than this are neighbours
+const NEXT_DOOR := 0.5      # the most that goes next door when there are lines to feed as well
+const EACH := 0.5            # what one want met adds to the pace of a building
 const STUB := 34.0           # straight run where a line leaves or enters
 const MAX_TIER := 20
 const STARTERS := ["vein", "forge", "uplink"]
-const TOOL_USE := 0.02       # tools a second that keep a mine or field 50% faster
 const CHEER_EACH := 0.02     # cheer a second that each tier in the works wants
 const CHEER_MAX := 0.5
 const LEARN := 0.04          # what a library adds to all XP, for every tenfold of study
@@ -59,7 +61,7 @@ var orders_done := 0
 var haste := 0.0         # seconds of high spirits left
 var events: Array = []   # for the view, cleared by it
 var rng := RandomNumberGenerator.new()
-var matched := false     # the year sim has no layout, so it can call every line matched
+var all_near := false    # the year sim has no layout, so it can call everyone a neighbour
 
 # what solve() found
 var run := {}            # building id -> runs (or goods) a second
@@ -67,6 +69,8 @@ var full := {}           # building id -> the most it could do
 var why := {}            # building id -> what holds it back, "" when nothing does
 var got_in := {}         # building id -> {good: rate} used
 var carry := {}          # line id -> {key: rate}
+var lanes: Array = []    # {a, b, item, rate}: what neighbours hand each other
+var met := {}            # building id -> {good: share of that want, 0..1}
 var rate := 0.0          # gold a second
 var study := 0.0         # what the libraries take in
 var learn_bonus := 0.0   # and what it adds to all XP
@@ -83,6 +87,7 @@ var _next_id := 1
 var _fx := {}
 static var _xp_table := PackedFloat64Array()
 static var _keys := {}
+static var _wants := {}
 
 
 func _init() -> void:
@@ -100,7 +105,7 @@ func _init() -> void:
 ## The opening works: one of each, not joined.
 func start() -> void:
 	add_node("vein", Vector2(40, 320))
-	add_node("forge", Vector2(400, 480))
+	add_node("forge", Vector2(360, 480))
 	add_node("uplink", Vector2(200, 840))
 
 
@@ -252,21 +257,26 @@ func kind_open(kind: String) -> bool:
 	return skill_open(KINDS[kind].skill) and level(KINDS[kind].skill) >= KINDS[kind].lv
 
 
+## A recipe, or the people in a cottage.
+static func job(id: String) -> Dictionary:
+	return HOMES[id] if HOMES.has(id) else RECIPES[id]
+
+
 func recipe_open(id: String) -> bool:
-	return kind_open(RECIPES[id].kind) and level(KINDS[RECIPES[id].kind].skill) >= RECIPES[id].lv
+	return kind_open(job(id).kind) and level(KINDS[job(id).kind].skill) >= job(id).lv
 
 
 static func recipes_of(kind: String) -> Array:
-	return RECIPES.keys().filter(func(r): return RECIPES[r].kind == kind)
+	return HOMES.keys() if kind == "cottage" else RECIPES.keys().filter(func(r): return RECIPES[r].kind == kind)
 
 
 static func recipe_name(id: String) -> String:
-	return RECIPES[id].get("name", key_name(RECIPES[id].out))
+	return HOMES[id].name if HOMES.has(id) else RECIPES[id].get("name", key_name(RECIPES[id].out))
 
 
 func set_recipe(n: Dictionary, id: String) -> String:
 	if not recipe_open(id):
-		return "Needs %s level %d." % [SKILLS[KINDS[n.kind].skill].name, RECIPES[id].lv]
+		return "Needs %s level %d." % [SKILLS[KINDS[n.kind].skill].name, job(id).lv]
 	n.recipe = id
 	# lines that no longer carry anything useful are dropped
 	for l in links.duplicate():
@@ -296,6 +306,7 @@ func _gain_xp(skill: String, amount: float) -> void:
 		var lv0: int = _lv[skill]
 		var k0 := KINDS.keys().filter(kind_open)
 		var r0 := RECIPES.keys().filter(recipe_open)
+		var h0 := HOMES.keys().filter(recipe_open)
 		_relevel(skill)
 		var fresh := []
 		for k in KINDS:
@@ -304,6 +315,9 @@ func _gain_xp(skill: String, amount: float) -> void:
 		for r in RECIPES:
 			if recipe_open(r) and not r0.has(r) and k0.has(RECIPES[r].kind):
 				fresh.append(recipe_name(r))
+		for h in HOMES:
+			if recipe_open(h) and not h0.has(h) and k0.has("cottage"):
+				fresh.append(recipe_name(h))
 		var perks := []
 		for i in Data.PERK_LV.size():
 			if Data.PERK_LV[i] > lv0 and Data.PERK_LV[i] <= _lv[skill]:
@@ -368,7 +382,7 @@ static func perk_text(id: String) -> String:
 		"all": return "everything runs %s faster" % pc
 		"lines": return "one more line out of every building"
 		"cheer": return "%s more cheer from food and drink" % pc
-		"four": return "four lines in: workshops 2.5x, markets 3x"
+		"four": return "thriving buildings do better still"
 		"find": return "relics turn up %s more often" % pc
 	return ""
 
@@ -522,18 +536,26 @@ static func has_out(n: Dictionary) -> bool:
 	return KINDS[n.kind].mode in ["finish", "hub"] or (KINDS[n.kind].mode == "craft" and n.kind != "lodge")
 
 
-static func wants_tools(n: Dictionary) -> bool:
-	return KINDS[n.kind].skill in ["mining", "farming"]
+## What a building would like from the others -> how much a second, each plain building's worth.
+static func wants(n: Dictionary) -> Dictionary:
+	if n.kind == "cottage":
+		return HOMES[n.recipe].in
+	if not _wants.has(n.kind):
+		var w := {}
+		for g in Data.WANTS.get(n.kind, []):
+			w[g] = Data.USE[g]
+		_wants[n.kind] = w
+	return _wants[n.kind]
 
 
 static func has_in(n: Dictionary) -> bool:
-	return KINDS[n.kind].mode != "craft" or not RECIPES[n.recipe].in.is_empty() or wants_tools(n)
+	return KINDS[n.kind].mode != "craft" or not RECIPES[n.recipe].in.is_empty() or not wants(n).is_empty()
 
 
 func out_max(n = null) -> int:
 	if n != null and n.kind == "hub":
 		return HUB_LINES
-	return 2 + int(fx("lines"))
+	return 3 + int(fx("lines"))
 
 
 func in_max(n: Dictionary) -> int:
@@ -555,7 +577,9 @@ static func accepts(n: Dictionary, key: String) -> bool:
 	var bits: int = k[1]
 	match KINDS[n.kind].mode:
 		"craft":
-			return bits == 0 and (RECIPES[n.recipe].in.has(k[0]) or (k[0] == "tools" and wants_tools(n)))
+			return bits == 0 and (RECIPES[n.recipe].in.has(k[0]) or wants(n).has(k[0]))
+		"home":
+			return bits == 0 and wants(n).has(k[0])
 		"finish":
 			match int(KINDS[n.kind].mod):
 				1: return FINE.has(k[0]) and not bits & 13
@@ -627,13 +651,15 @@ func can_link(a: Dictionary, b: Dictionary) -> String:
 			return "Those two are already joined."
 	if not _useful(a, b):
 		var o := offers(a)
+		if o.any(func(key): return wants(b).has(key)):
+			return "Stand them side by side instead. Neighbours share."
 		if KINDS[b.kind].mode == "finish" and KINDS[b.kind].mod == 4:
 			return "Gilding needs polished goods."
 		if KINDS[b.kind].has("finished"):
 			return "The Guildhall only takes goods that were polished, engraved or gilded."
 		return "%s has no use for %s." % [KINDS[b.kind].name, key_name(o[0])]
 	if _reaches(b.id, a.id):
-		return "That would send goods round in a circle."
+		return "Stand them side by side instead. Neighbours share." if offers(a).any(func(key): return wants(b).has(key)) else "That would send goods round in a circle."
 	if outs(a) >= out_max(a):
 		return "Only %d lines out of here. Cut one, or use a Crossroads." % out_max(a)
 	if feeders(b) >= in_max(b):
@@ -661,65 +687,60 @@ func link_by_id(id: int):
 	return null
 
 
-# ---------------- wiring combos ----------------
+# ---------------- neighbours ----------------
 
-## 0 = nothing, 1 = two or more lines in, 2 = four lines in (needs the perk).
-func combo_tier(n: Dictionary) -> int:
-	if not KINDS[n.kind].mode in ["craft", "market"]:
-		return 0
-	var f := feeders(n)
-	if f >= 4 and fx("four") > 0.0:
-		return 2
-	return 1 if f >= 2 else 0
+static func beside(a: Dictionary, b: Dictionary) -> bool:
+	return Rect2(a.pos, NODE_SIZE).grow(NEAR).intersects(Rect2(b.pos, NODE_SIZE))
 
 
-## Length of a line as it is drawn: straight, one 45 degree run, straight.
-static func trace_len(a: Vector2, b: Vector2) -> float:
-	var d := (b - a - Vector2(STUB * 2.0, 0)).abs()
-	return STUB * 2.0 + maxf(d.x, d.y) + minf(d.x, d.y) * (sqrt(2.0) - 1.0)
+## True when a makes something b would like.
+static func helps(a: Dictionary, b: Dictionary) -> bool:
+	return a.id != b.id and KINDS[a.kind].mode == "craft" and a.kind != "lodge" and wants(b).has(RECIPES[a.recipe].out)
+
+
+## Who hands what to whom, wherever everyone stands right now.
+func find_lanes() -> Array:
+	var out := []
+	var by_line := {}
+	for l in links:
+		by_line[Vector2i(l.a, l.b)] = true
+	for a in nodes:
+		for b in nodes:
+			if helps(a, b) and (all_near or beside(a, b)):
+				# a line already brings it, unless that line is there to sell or study it
+				if by_line.has(Vector2i(a.id, b.id)) and KINDS[b.kind].mode in ["craft", "home"]:
+					continue
+				out.append({"a": a.id, "b": b.id, "item": RECIPES[a.recipe].out, "rate": 0.0})
+	return out
+
+
+## Every want met. Cottages count all four goods.
+func thriving(n: Dictionary) -> bool:
+	var m: Dictionary = met.get(n.id, {})
+	return not m.is_empty() and m.values().all(func(v): return v >= 0.95)
+
+
+## What the neighbours make of a building: its pace, or what it pays.
+func bonus(n: Dictionary) -> float:
+	var sum := 0.0
+	var whole := 0
+	for v in met.get(n.id, {}).values():
+		sum += v
+		whole += 1 if v >= 0.95 else 0
+	var more := fx("four") > 0.0 and thriving(n)
+	match KINDS[n.kind].mode:
+		"hub":
+			return 1.0
+		"home":
+			return pow(1.5, maxf(0.0, sum - 1.0)) * (1.25 if more else 1.0)
+		"market":
+			return 1.0 + sum + (1.0 if more else 0.0)
+	return 1.0 + EACH * sum + (0.5 if thriving(n) else 0.0) + (0.5 if more else 0.0) + (fx("join") if whole >= 2 else 0.0)
 
 
 func wire_len(l: Dictionary) -> float:
-	return trace_len(out_port(_by_id[l.a]), in_port(_by_id[l.b]))
-
-
-## How far apart the longest and shortest lines into a building are. -1 with fewer than two.
-func spread(n: Dictionary) -> float:
-	var lo := INF
-	var hi := -INF
-	var c := 0
-	for l in links:
-		if l.b == n.id:
-			var d := wire_len(l)
-			lo = minf(lo, d)
-			hi = maxf(hi, d)
-			c += 1
-	return hi - lo if c >= 2 else -1.0
-
-
-## Lines of equal length deliver together, so nobody stands waiting.
-func in_step(n: Dictionary) -> bool:
-	if combo_tier(n) == 0:
-		return false
-	return matched or spread(n) <= STEP_GAP
-
-
-func combo(n: Dictionary) -> float:
-	var t := combo_tier(n)
-	if t == 0:
-		return 1.0
-	if KINDS[n.kind].mode == "craft":
-		return (2.5 if t == 2 else 1.5) + (0.5 if in_step(n) else 0.0) + fx("join")
-	return (3.0 if t == 2 else 2.0) + (1.0 if in_step(n) else 0.0)
-
-
-func combo_name(n: Dictionary) -> String:
-	var t := combo_tier(n)
-	if t == 0:
-		return ""
-	if in_step(n):
-		return "four in harmony" if t == 2 else "harmony"
-	return "four" if t == 2 else "pair"
+	var d := (in_port(_by_id[l.b]) - out_port(_by_id[l.a]) - Vector2(STUB * 2.0, 0)).abs()
+	return STUB * 2.0 + maxf(d.x, d.y) + minf(d.x, d.y) * (sqrt(2.0) - 1.0)
 
 
 # ---------------- rates ----------------
@@ -754,6 +775,7 @@ func make_yield(n: Dictionary) -> float:
 func solve() -> void:
 	dirty = false
 	stamp += 1
+	lanes = find_lanes()
 	_pass()
 	var served := 0.0
 	for n in nodes:
@@ -776,40 +798,53 @@ func _pass() -> void:
 	for k in SKILLS:
 		sp[k] = speed(k)
 	full = {}
+	met = {}
+	var fav := {}       # id -> {good: rate} handed over by neighbours the round before
+	var gives := {}     # id -> its lanes
+	for l in lanes:
+		gives.get_or_add(l.a, []).append(l)
 	for n in order:
 		outl[n.id] = []
 		var kd: Dictionary = KINDS[n.kind]
 		var c: float = 1.0 if kd.has("free") else power(n.kind, n.tier) * sp[kd.skill]
 		if kd.mode == "craft":
-			c *= combo(n) / RECIPES[n.recipe].time
-		else:
+			c /= RECIPES[n.recipe].time
+		elif kd.mode != "home":
 			c *= kd.cap * (1.0 + fx("cap") if kd.mode == "market" else 1.0)
 		full[n.id] = c
 		lim[n.id] = c
 	for l in links:
 		outl[l.a].append(l)
-	var rounds := 1 if links.is_empty() else 14
+	var rounds := 1 if links.is_empty() and lanes.is_empty() else 14
 	for turn in rounds:
 		var got := {}     # id -> {key: rate}
 		var load_ := {}   # id -> items (or weight) taken so far, for buildings with one shared limit
 		var boost := {}
+		var fresh := {}   # what neighbours hand over this round
+		var handed := {}  # id -> how much of its own make went next door
 		carry = {}
 		run = {}
 		for n in order:
 			got[n.id] = {}
 			load_[n.id] = 0.0
+			fresh[n.id] = {}
 		# forward
 		for n in order:
 			var mode: String = KINDS[n.kind].mode
 			var push := {}
+			if not mode in ["home", "market", "hub"]:
+				met[n.id] = _met(n, got[n.id] if mode == "craft" else {}, fav.get(n.id, {}))
+				boost[n.id] = bonus(n)
 			if mode == "craft":
 				var rc: Dictionary = RECIPES[n.recipe]
-				boost[n.id] = 1.0 + 0.5 * minf(1.0, got[n.id].get("tools", 0.0) / (TOOL_USE * power(n.kind, n.tier))) if wants_tools(n) else 1.0
 				var r: float = full[n.id] * boost[n.id]
 				for i in rc.in:
 					r = minf(r, got[n.id].get(i, 0.0) / rc.in[i])
 				run[n.id] = r
 				push[rc.out] = r * make_yield(n)
+				if gives.has(n.id):
+					handed[n.id] = _hand_over(push[rc.out] * (1.0 if outl[n.id].is_empty() else NEXT_DOOR), gives[n.id], got, fresh)
+					push[rc.out] -= handed[n.id]
 			elif mode in ["finish", "hub"]:
 				for key in got[n.id]:
 					push[_through(n, key)] = push.get(_through(n, key), 0.0) + got[n.id][key]
@@ -833,7 +868,7 @@ func _pass() -> void:
 				var rc: Dictionary = RECIPES[n.recipe]
 				var r: float = run[n.id]
 				if n.kind != "lodge":
-					r = minf(r, took.get(rc.out, 0.0) / make_yield(n))
+					r = minf(r, (took.get(rc.out, 0.0) + handed.get(n.id, 0.0)) / make_yield(n))
 				run[n.id] = r
 				for key in got[n.id]:
 					if rc.in.has(key):
@@ -850,6 +885,9 @@ func _pass() -> void:
 					used[n.id][key] = share
 					t += got[n.id][key] * share
 				run[n.id] = t
+			elif mode == "home":
+				met[n.id] = _met(n, got[n.id], {})
+				run[n.id] = full[n.id] * met[n.id].values().reduce(func(x, y): return x + y, 0.0) / met[n.id].size()
 			else:
 				run[n.id] = load_[n.id]
 			for key in got[n.id]:
@@ -860,7 +898,48 @@ func _pass() -> void:
 			if turn == rounds - 1:
 				full[n.id] = most
 		got_in = got
+		fav = fresh
+	for n in nodes:
+		if KINDS[n.kind].mode != "home":
+			met[n.id] = _met(n, got_in[n.id] if KINDS[n.kind].mode == "craft" else {}, fav[n.id])
 	_explain(outl)
+
+
+## How much of a wanted good a building of this size gets through in a second.
+func need(n: Dictionary, item: String) -> float:
+	return wants(n)[item] * (full[n.id] if n.kind == "cottage" else power(n.kind, n.tier))
+
+
+func _met(n: Dictionary, by_line: Dictionary, by_hand: Dictionary) -> Dictionary:
+	var out := {}
+	for g in wants(n):
+		out[g] = minf(1.0, (by_line.get(g, 0.0) + by_hand.get(g, 0.0)) / need(n, g))
+	return out
+
+
+## Neighbours take what they need of what is set aside for them. Returns how much that was.
+func _hand_over(amount: float, to: Array, got: Dictionary, fresh: Dictionary) -> float:
+	var left := amount
+	var open := to
+	for l in to:
+		l.rate = 0.0
+	for turn in 4:
+		if left <= 1e-9 or open.is_empty():
+			break
+		var share := left / open.size()
+		var still := []
+		for l in open:
+			var b: Dictionary = _by_id[l.b]
+			var box: Dictionary = got[b.id] if b.kind == "cottage" else fresh[b.id]
+			var room: float = need(b, l.item) - box.get(l.item, 0.0)
+			var take := clampf(share, 0.0, maxf(0.0, room))
+			left -= take
+			l.rate += take
+			box[l.item] = box.get(l.item, 0.0) + take
+			if room > share:
+				still.append(l)
+		open = still
+	return amount - left
 
 
 func _deal(amount: float, key: String, out_links: Array, got: Dictionary, load_: Dictionary, lim: Dictionary) -> void:
@@ -877,10 +956,10 @@ func _deal(amount: float, key: String, out_links: Array, got: Dictionary, load_:
 			var mode: String = KINDS[b.kind].mode
 			var room := 0.0
 			if mode == "craft":
-				var need: float = RECIPES[b.recipe].in.get(k[0], 0.0) * lim[b.id]
-				if need == 0.0:
-					need = TOOL_USE * power(b.kind, b.tier)
-				room = need - got[b.id].get(key, 0.0)
+				var most: float = RECIPES[b.recipe].in[k[0]] * lim[b.id] if RECIPES[b.recipe].in.has(k[0]) else need(b, k[0])
+				room = most - got[b.id].get(key, 0.0)
+			elif mode == "home":
+				room = need(b, k[0]) - got[b.id].get(key, 0.0)
 			elif mode == "market":
 				room = (lim[b.id] - load_[b.id]) / k[3]
 			else:
@@ -904,8 +983,15 @@ func _explain(outl: Dictionary) -> void:
 		var kd: Dictionary = KINDS[n.kind]
 		var w := ""
 		if run[n.id] < full[n.id] * 0.97 or full[n.id] <= 0.0:
-			if has_out(n) and outl[n.id].is_empty():
+			if has_out(n) and outl[n.id].is_empty() and not lanes.any(func(l): return l.a == n.id):
 				w = "not joined"
+			elif kd.mode == "craft" and outl[n.id].is_empty() and RECIPES[n.recipe].in.is_empty():
+				w = "helping out"
+			elif kd.mode == "home":
+				for g in met[n.id]:
+					if met[n.id][g] < 0.95:
+						w = "wants " + str(ITEMS[g][0]).to_lower()
+						break
 			else:
 				if kd.mode == "craft":
 					var least := INF
@@ -943,7 +1029,7 @@ func _backed(n: Dictionary, outl: Dictionary) -> bool:
 
 
 func pay_each(n: Dictionary, key: String) -> float:
-	return split_key(key)[2] * KINDS[n.kind].pay * combo(n) * (1.0 + fx("pay"))
+	return split_key(key)[2] * KINDS[n.kind].pay * bonus(n) * (1.0 + fx("pay"))
 
 
 func _tally() -> void:
@@ -966,6 +1052,11 @@ func _tally() -> void:
 					rate += r * pay_each(n, key)
 					sold[k[0]] = sold.get(k[0], 0.0) + r
 					gain += r * k[3] / kd.cap * (1.0 + log(k[2]) / 3.0)
+			"home":
+				for key in got_in[n.id]:
+					rate += got_in[n.id][key] * pay_each(n, key)
+					sold[key] = sold.get(key, 0.0) + got_in[n.id][key]
+				gain = run[n.id] * (1.0 + HOMES[n.recipe].lv / 20.0)
 			"study":
 				for key in got_in[n.id]:
 					study += got_in[n.id][key] * lesson(key)
@@ -1325,7 +1416,7 @@ func to_dict() -> Dictionary:
 	var ns := []
 	for n in nodes:
 		ns.append({"id": n.id, "kind": n.kind, "x": n.pos.x, "y": n.pos.y, "recipe": n.recipe, "tier": n.tier, "made": n.made})
-	return {"v": 3, "nodes": ns, "links": links.duplicate(true), "xp": xp.duplicate(),
+	return {"v": 4, "nodes": ns, "links": links.duplicate(true), "xp": xp.duplicate(),
 		"kept": kept.keys(), "guide": guide, "relics": relics.keys(), "slotted": slotted.duplicate(), "credits": credits,
 		"played": played, "next_id": _next_id, "haste": haste,
 		"coffers": coffers.duplicate(), "opened": opened.duplicate(), "orders": orders.duplicate(true), "orders_done": orders_done}
@@ -1353,6 +1444,8 @@ func from_dict(d: Dictionary) -> void:
 		_relevel(k)
 	credits = float(d.get("credits", 0.0))
 	guide = int(d.get("guide", -1))
+	if int(d.get("v", 1)) < 4 and guide > 1:
+		guide = -1  # the old tutorial went another way from here
 	for t in d.get("kept", []) + d.get("lore", []) + d.get("techs", []):
 		var id: String = Data.OLD_LORE.get(t, t)
 		if Data.PERKS.has(perk_skill(id)) and not has_perk(id):
@@ -1382,6 +1475,10 @@ func from_dict(d: Dictionary) -> void:
 		_next_id = maxi(_next_id, l.id + 1)
 	refresh_fx()
 	fill_orders()
+	if int(d.get("v", 1)) < 4:
+		# paired lines are gone: a day and a half of takings to settle in with
+		solve()
+		credits += floorf(rate * 129600.0)
 
 
 ## Gold back for what 1.4 took away: hired hands, lore that levels now give, and insight.

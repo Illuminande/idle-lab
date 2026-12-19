@@ -56,7 +56,18 @@ func _initialize() -> void:
 	check(bad.is_empty(), "tables are sound %s" % [bad])
 	print("INFO %d buildings, %d recipes, %d goods, %d perks, %d relics" % [Data.KINDS.size(), Data.RECIPES.size(), Data.ITEMS.size(), Data.PERKS.size() * 10, Data.RELICS.size()])
 
-	# rates by hand, at level 1 with full hands
+	# wants: real goods, never an ingredient of the same building, and somebody makes them
+	bad = []
+	for k in Data.KINDS:
+		for w in Data.WANTS.get(k, []):
+			if not Data.USE.has(w) or not Data.RECIPES.values().any(func(q): return q.out == w) or Data.RECIPES.values().any(func(q): return q.kind == k and (q.in.has(w) or q.out == w)):
+				bad.append([k, w])
+	for h in Data.HOMES:
+		if Data.HOMES[h].in.size() != 4 or Data.HOMES[h].in.keys().any(func(g): return not Data.ITEMS.has(g)):
+			bad.append(h)
+	check(bad.is_empty(), "wants are sound %s" % [bad])
+
+	# rates by hand, at level 1
 	var a = Lab.new()
 	var m1 := put(a, "vein")
 	var f := put(a, "forge")
@@ -65,10 +76,45 @@ func _initialize() -> void:
 	a.link(f, s)
 	a.solve()
 	check(near(a.run[m1.id], 1.0) and near(a.run[f.id], 0.5) and near(a.rate, 5.0), "one mine, one smelter: 5 gold/s (%.2f)" % a.rate)
-	var m2 := put(a, "vein")
-	a.link(m2, f)
+	# a coppice next to both hands each its logs, with no line
+	var wood := put(a, "coppice")
+	wood.pos = Vector2(200, 160)
+	a.dirty = true
 	a.solve()
-	check(near(a.run[f.id], 0.75) and near(a.run[m1.id] + a.run[m2.id], 1.5), "two mines back up behind a 1.5x smelter (%.2f)" % a.run[f.id])
+	check(a.lanes.size() == 2 and near(a.bonus(m1), 1.5) and near(a.bonus(f), 1.5) and near(a.rate, 7.5), "a coppice next door: both 1.5x, 7.5 gold/s (%.2f)" % a.rate)
+	check(near(a.run[wood.id], 0.16), "it only cuts what they use (%.2f)" % a.run[wood.id])
+	wood.pos = Vector2(5000, 5000)
+	a.solve()
+	check(a.lanes.is_empty() and near(a.rate, 5.0), "too far off, nothing is shared")
+	# cottages pay better for each different good
+	var town = Lab.new()
+	var ct := put(town, "cottage", "small")
+	var rates := []
+	var i0 := 0
+	for g in [["coppice", "logs"], ["field", "wheat"], ["vein", "copper_ore"]]:
+		var q := put(town, g[0], g[1])
+		q.pos = ct.pos + Vector2(0, 200) * (1 if i0 == 0 else -1) + (Vector2(300, 0) if i0 == 2 else Vector2.ZERO)
+		i0 += 1
+		town.solve()
+		rates.append(town.rate)
+	check(rates[1] > rates[0] * 2.5 and rates[2] == rates[1], "a second good more than doubles what a cottage pays (%s)" % [rates])
+	# a ring of favours: tools to the mine whose iron made them
+	var ring = works(50)
+	var r1 := put(ring, "vein", "iron_ore")
+	var r2 := put(ring, "smithy", "tools")
+	r1.pos = Vector2.ZERO
+	r2.pos = Vector2(300, 0)
+	var r3 := put(ring, "forge", "iron")
+	var r4 := put(ring, "vein", "coal")
+	var r5 := put(ring, "carpenter", "planks")
+	var r6 := put(ring, "coppice", "logs")
+	var r7 := put(ring, "uplink")
+	for p in [[r1, r3], [r4, r3], [r3, r2], [r6, r5], [r5, r2], [r2, r7]]:
+		check(ring.can_link(p[0], p[1]) == "", "ring line")
+		ring.link(p[0], p[1])
+	ring.solve()
+	check(ring.met[r1.id].tools > 0.95 and ring.rate > 0.0, "the smithy hands tools back to the mine that feeds it")
+	check(ring.run.keys().all(func(id): return ring.run[id] <= ring.full[id] * 1.001), "and nothing runs past its limit")
 	a.unlink(a.links[1].id)
 	a.solve()
 	check(a.rate == 0.0 and a.run[m1.id] == 0.0, "with no way out everything stops")
