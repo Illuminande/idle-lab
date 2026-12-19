@@ -1,8 +1,8 @@
 extends Node2D
-## Idle Lab: the board, the skill strip and the power panel.
-## Drag a machine to move it, drag from its glowing output port onto another machine
-## to wire them, tap a wire to cut it, drag empty space to pan, drop a machine on the
-## tray to scrap it. Tap the skill strip to share out power.
+## Idle Lab: the floor, the skill strip and the build tray.
+## Drag a building to move it, drag from its glowing point onto another building to join
+## them with a ley line, tap a line to cut it, drag empty space to pan, drop a building on
+## the tray to tear it down. Tap the skill strip to share out mana.
 
 const Lab = preload("res://scripts/lab.gd")
 const Save = preload("res://scripts/save.gd")
@@ -15,31 +15,32 @@ const TRAY_H := 230.0
 const ZOOM_MIN := 0.3
 const ZOOM_MAX := 1.4
 const AUTOSAVE := 10.0
-const NAV := [["power", "Power"], ["tech", "Tech"], ["relics", "Finds"], ["menu", "Menu"]]
+const NAV := [["power", "Mana"], ["tech", "Lore"], ["relics", "Relics"], ["menu", "Menu"]]
 const NS := Lab.NODE_SIZE
 const PORT_R := 14.0
 const PORT_HIT := 48.0
-const WIRE_HIT := 26.0
+const WIRE_HIT := 46.0
+const CUT_R := 46.0
 const GRID := 20.0
-const TAP_MOVE := 14.0
+const TAP_MOVE := 20.0
 
 const TEXT := Look.TEXT
 const DIM := Look.DIM
 const GOLD := Look.GOLD
 const BAD := Look.BAD
-const ITEM_COL := {"data": Color("#79c7ba"), "chip": Color("#d98aa6")}
-const KIND_COL := {"vein": Color("#79c7ba"), "forge": Color("#d98aa6"), "uplink": Color("#e0cb8f")}
+const ITEM_COL := {"data": Color("#79c7ba"), "chip": Color("#ad9be0")}
+const KIND_COL := {"vein": Color("#79c7ba"), "forge": Color("#ad9be0"), "uplink": Color("#e0cb8f")}
 const KIND_ORDER := ["vein", "forge", "uplink"]
 
 ## 8x8 pixel icons, drawn at 4x.
 const ICONS := {
-	"vein": ["...##...", "..#..#..", ".#.##.#.", "#.####.#", "#.#..#.#", ".#.##.#.", "..#..#..", "...##..."],
-	"forge": [".#.#.#..", "#######.", "#.....#.", "#.###.##", "#.###.#.", "#.....##", "#######.", ".#.#.#.."],
-	"uplink": ["#......#", ".#.##.#.", "..#..#..", "...##...", "...##...", "...##...", "..####..", ".######."],
-	"antenna": ["..####..", ".#....#.", "#..##..#", "..#..#..", "........", "...##...", "..####..", "...##..."],
-	"prism": [".##..##.", ".##..##.", "........", "###..###", "###..###", "...##...", "..####..", "..####.."],
-	"ember": ["##......", "##......", "..#.....", "...###..", "......#.", "..####..", ".######.", ".#.##.#."],
-	"fuse": ["..####..", ".#....#.", "########", "#.##...#", "#.##.#.#", "#......#", "########", ".##..##."],
+	"vein": ["...##...", "..####..", ".##.###.", ".##.###.", ".##.###.", ".##.###.", "..####..", "...##..."],
+	"forge": ["#######.", "########", ".######.", "...###..", "...###..", "..#####.", ".#######", "........"],
+	"uplink": ["..####..", ".######.", "##....##", "#..##..#", "#.####.#", "#..##..#", "#......#", "##....##"],
+	"antenna": [".####...", "#....#..", "#.##..#.", "#.#.#.#.", "#.#...#.", "#..###.#", ".#.....#", "..#####."],
+	"prism": [".#....#.", "###..###", "###..###", "########", "########", "###..###", "###..###", ".#....#."],
+	"ember": ["...#....", "..##.#..", ".####.#.", ".##.###.", "###..##.", "##....##", ".##..##.", "..####.."],
+	"fuse": ["..####..", "...##...", "..#..#..", ".#..#.#.", "#..##..#", "#...##.#", "#..#...#", ".######."],
 	"unknown": ["..####..", ".##..##.", ".....##.", "....##..", "...##...", "........", "...##...", "...##..."],
 }
 
@@ -68,6 +69,9 @@ var press_pos := Vector2.ZERO
 var last := Vector2.ZERO
 var finger := Vector2.ZERO
 var held = null
+var picked = null          # id of the line showing its cut button
+var picked_at := Vector2.ZERO  # world point it was tapped at
+var pulled := {}           # {a, b} of a line whose end has been pulled off
 var grab_off := Vector2.ZERO
 var moved := false
 
@@ -77,6 +81,7 @@ var toast_col := TEXT
 var pops: Array = []    # {pos, t, s}
 var flash := {}         # node id -> seconds of red flash left
 var boxes := {}
+var titles := {}          # building id -> "Forge III", rebuilt each draw
 var was_in_step := {}   # machines already in step when the current drag began
 
 
@@ -144,7 +149,7 @@ func load_game() -> void:
 	var d: Dictionary = Save.read(save_path())
 	if d.is_empty():
 		lab.start()
-		say("Drag from a coloured port onto another machine.", TEXT, 6.0)
+		say("Drag from a glowing point onto another building to join them.", TEXT, 6.0)
 		return
 	lab.from_dict(d.lab)
 	_catch_up(now() - float(d.get("saved_at", now())))
@@ -186,15 +191,15 @@ func panel_action(act: String, arg) -> void:
 			err = lab.shift_power(arg[0], arg[1])
 		"cell":
 			if lab.buy_cell():
-				say("One more power cell. Place it with a + button.", GOLD)
+				say("One more mana. Place it with a + button.", GOLD)
 			else:
-				err = "Need %s credits for another cell." % fmt(lab.cell_cost())
+				err = "You need %s gold to draw more mana." % fmt(lab.cell_cost())
 		"pick":
 			panels.picked = arg
 		"research":
 			err = lab.research(arg)
 			if err == "":
-				say("Researched %s." % Lab.TECHS[arg].name, GOLD)
+				say("You have learned %s." % Lab.TECHS[arg].name, GOLD)
 				save_game()
 		"relic":
 			err = lab.toggle_relic(arg)
@@ -231,8 +236,9 @@ func _layout() -> void:
 		var safe := DisplayServer.get_display_safe_area()
 		if win.y > 0 and safe.size.y > 0:
 			var k := vs.y / win.y
-			inset_top = clampf(safe.position.y * k, 0, 120)
-			inset_bottom = clampf((win.y - safe.end.y) * k, 0, 80)
+			inset_top = clampf(safe.position.y * k, 0, 180)
+			# a three-button bar is about 100 tall at this scale
+			inset_bottom = clampf((win.y - safe.end.y) * k, 0, 180)
 	top = inset_top + BAR_H + STRIP_H
 	tray = TRAY_H + inset_bottom
 
@@ -261,12 +267,12 @@ func _process(delta: float) -> void:
 			glow[e.skill] = 1.6
 			var t := "%s is level %d." % [Lab.SKILLS[e.skill].name, e.lv]
 			if e.power > 0:
-				t += " That brings a power cell."
+				t += " That brings 1 mana."
 			if e.slot:
 				t += " A second relic slot is open."
 			say(t, GOLD, 4.0 if e.power > 0 or e.slot else 2.2)
 		elif e.k == "relic":
-			say("Something turned up: %s. It is in Finds." % Lab.RELICS[e.id].name, GOLD, 8.0)
+			say("Relic found: %s. It is waiting in Relics." % Lab.RELICS[e.id].name, GOLD, 8.0)
 			save_game()
 	lab.events.clear()
 	for i in range(pops.size() - 1, -1, -1):
@@ -365,9 +371,32 @@ func fit_button() -> Rect2:
 
 
 func _drop_held() -> void:
+	_put_back()
 	if mode == "node" and held and moved:
 		held.pos = held.pos.snapped(Vector2(GRID, GRID))
 	held = null
+
+
+## A pulled line that found no new home goes back where it was.
+func _put_back() -> void:
+	if pulled.is_empty():
+		return
+	var a = lab.node_by_id(pulled.a)
+	var b = lab.node_by_id(pulled.b)
+	if a and b and lab.can_link(a, b) == "":
+		lab.link(a, b)
+	pulled = {}
+
+
+func cut_button() -> Vector2:
+	var at := screen(picked_at) - Vector2(0, CUT_R + 44)
+	return at.clamp(Vector2(CUT_R + 10, top + CUT_R + 10), Vector2(vs.x - CUT_R - 10, vs.y - tray - CUT_R - 10))
+
+
+func _cut(id: int) -> void:
+	lab.unlink(id)
+	picked = null
+	say("Line cut.", DIM, 1.4)
 
 
 func _press(idx: int, p: Vector2) -> void:
@@ -389,10 +418,19 @@ func _press(idx: int, p: Vector2) -> void:
 	if fit_button().has_point(p):
 		mode = "fit"
 		return
+	if picked != null:
+		if p.distance_to(cut_button()) < CUT_R + 10:
+			mode = "cut"
+			return
 	var wp := world(p)
 	var n = port_at(wp)
 	if n:
 		mode = "wire"
+		held = n
+		return
+	n = in_port_at(wp)
+	if n and lab.feeders(n) > 0 and wp.x < n.pos.x + 22:
+		mode = "pull"  # the end of a line: drag it off, or tap it
 		held = n
 		return
 	n = node_at(wp)
@@ -415,6 +453,14 @@ func _drag(p: Vector2) -> void:
 	if p.distance_to(press_pos) > TAP_MOVE:
 		moved = true
 	match mode:
+		"pull":
+			if moved:
+				var l = _line_into(held)
+				pulled = {"a": l.a, "b": l.b}
+				lab.unlink(l.id)
+				held = lab.node_by_id(l.a)
+				picked = null
+				mode = "wire"
 		"node":
 			if moved:
 				held.pos = world(p) + grab_off
@@ -425,9 +471,25 @@ func _drag(p: Vector2) -> void:
 	last = p
 
 
+## The line a pull takes: the picked one if it ends here, else the newest.
+func _line_into(n: Dictionary) -> Dictionary:
+	var out := {}
+	for l in lab.links:
+		if l.b == n.id:
+			out = l
+			if l.id == picked:
+				break
+	return out
+
+
 func _release(p: Vector2) -> void:
 	var wp := world(p)
+	if not moved and mode != "pan" and mode != "pull" and mode != "cut":
+		picked = null
 	match mode:
+		"cut":
+			if picked != null and p.distance_to(cut_button()) < CUT_R + 24:
+				_cut(picked)
 		"strip":
 			if not moved and p.y >= inset_top + BAR_H:
 				panels.show("power")
@@ -454,31 +516,33 @@ func _release(p: Vector2) -> void:
 				if err != "":
 					say(err, BAD)
 					flash[t.id] = 0.6
+					_put_back()
 				else:
+					pulled = {}
 					var before: float = lab.combo(t)
 					lab.link(held, t)
 					if lab.combo(t) > before:
 						say(combo_line(t), GOLD, 4.0)
 					else:
-						say("%s now feeds %s." % [held.name, t.name], ITEM_COL[Lab.KINDS[held.kind].out], 1.6)
+						say("%s now feeds %s." % [lab.title(held), lab.title(t)], ITEM_COL[Lab.KINDS[held.kind].out], 1.6)
+			elif not pulled.is_empty():
+				say("Line cut.", DIM, 1.4)
 			elif not moved:
-				say("Drag from the port onto another machine.", DIM)
+				say("Drag from the glowing point onto another building.", DIM)
 		"node":
 			if not moved:
 				say(about(held), TEXT, 5.0)
 			elif p.y >= vs.y - tray:
-				var nm: String = held.name
+				var nm: String = lab.title(held)
 				var r: float = lab.scrap(held)
-				say("Scrapped %s (+%s)." % [nm, fmt(r)], GOLD)
+				say("%s torn down (+%s gold)." % [nm, fmt(r)], GOLD)
 			else:
 				held.pos = held.pos.snapped(Vector2(GRID, GRID))
 				_say_if_matched()
-		"pan":
+		"pan", "pull":
 			if not moved:
-				var id = wire_at(wp)
-				if id != null:
-					lab.unlink(id)
-					say("Wire cut.", DIM, 1.4)
+				_pick(wp)
+	pulled = {}
 	mode = ""
 	held = null
 	touch_idx = -1
@@ -496,28 +560,28 @@ func combo_line(n: Dictionary) -> String:
 	var m := mult(lab.combo(n))
 	var gain := "runs %sx" % m if n.kind == "forge" else "pays %sx" % m
 	if lab.in_step(n):
-		return "In step: everything reaches %s at once. It %s." % [n.name, gain]
-	return "%s %s. Match its wire lengths for more: they are %d apart." % [n.name, gain, roundi(lab.spread(n))]
+		return "In harmony: every line into %s arrives as one. It %s." % [lab.title(n), gain]
+	return "%s %s. Match its line lengths for more: they are %d apart." % [lab.title(n), gain, roundi(lab.spread(n))]
 
 
 func about(n: Dictionary) -> String:
-	var did: String = {"vein": "data dug", "forge": "chips pressed", "uplink": "chips sold"}[n.kind]
-	return "%s, %s. %s %s so far. %s" % [n.name, Lab.a_name(n.kind).to_lower(), fmt(n.made), did, Lab.KINDS[n.kind].info]
+	var did: String = {"vein": "crystals dug", "forge": "runes forged", "uplink": "runes sent"}[n.kind]
+	return "%s. %s %s so far. %s" % [lab.title(n), fmt(n.made), did, Lab.KINDS[n.kind].info]
 
 
 func _buy(kind: String) -> void:
 	var c := lab.cost(kind)
 	if lab.credits < c:
-		say("Need %s credits for %s." % [fmt(c), Lab.a_name(kind)], BAD)
+		say("You need %s gold for %s." % [fmt(c), Lab.a_name(kind)], BAD)
 		return
 	var n = lab.buy(kind, free_spot())
 	flash.erase(n.id)
 	var sk: String = Lab.KINDS[kind].skill
 	var pw := lab.power_speed(sk)
 	if pw < 1.0:
-		say("%s is in, but power is short: %s runs at %d%%." % [n.name, Lab.SKILLS[sk].name, roundi(pw * 100)], BAD, 4.0)
+		say("%s stands, but mana is short: %s runs at %d%%." % [lab.title(n), Lab.SKILLS[sk].name, roundi(pw * 100)], BAD, 4.0)
 	else:
-		say("%s, %s, is ready to wire." % [n.name, Lab.a_name(kind).to_lower()], KIND_COL[kind], 2.4)
+		say("%s stands ready. Draw it a line." % lab.title(n), KIND_COL[kind], 2.4)
 
 
 ## The open spot nearest the middle of the screen.
@@ -565,17 +629,28 @@ func in_port_at(wp: Vector2):
 	return null
 
 
-func wire_at(wp: Vector2):
-	var best = null
-	var best_d := WIRE_HIT / zoom
+## Lines near a point, nearest first.
+func wires_at(wp: Vector2) -> Array:
+	var near := []
 	for l in lab.links:
 		var pts := wire_points(l)
+		var d := INF
 		for i in range(pts.size() - 1):
-			var d := wp.distance_to(Geometry2D.get_closest_point_to_segment(wp, pts[i], pts[i + 1]))
-			if d < best_d:
-				best_d = d
-				best = l.id
-	return best
+			d = minf(d, wp.distance_to(Geometry2D.get_closest_point_to_segment(wp, pts[i], pts[i + 1])))
+		if d < WIRE_HIT / zoom:
+			near.append([d, l.id])
+	near.sort_custom(func(a, b): return a[0] < b[0])
+	return near.map(func(x): return x[1])
+
+
+## Picks the line under a tap. Tapping again where lines run together picks the next one.
+func _pick(wp: Vector2) -> void:
+	var near := wires_at(wp)
+	if near.is_empty():
+		picked = null
+		return
+	picked = near[(near.find(picked) + 1) % near.size()]
+	picked_at = wp
 
 
 func tray_button_at(p: Vector2):
@@ -609,6 +684,11 @@ func _draw() -> void:
 
 	# the board itself is drawn in world space
 	draw_set_transform(-cam * zoom, 0.0, Vector2(zoom, zoom))
+	titles.clear()
+	var counts := {}
+	for n in lab.nodes:
+		counts[n.kind] = counts.get(n.kind, 0) + 1
+		titles[n.id] = "%s %s" % [Lab.KINDS[n.kind].short, Lab.roman(counts[n.kind])]
 	var paths := {}
 	var cols := {}
 	var synced := {}
@@ -621,15 +701,26 @@ func _draw() -> void:
 		paths[l.id] = wire_points(l)
 		draw_polyline(paths[l.id], Look.INK, 11.0, true)
 	for l in lab.links:
-		# wires in step are lit end to end; the rest only carry a thin thread
+		# lines in harmony are lit end to end; the rest only carry a thin thread
 		var lit: bool = synced.has(l.b)
 		draw_polyline(paths[l.id], cols[l.id] if lit else cols[l.id].darkened(0.22), 5.0 if lit else 3.5, true)
 	for p in lab.packets:
 		if paths.has(p.link):
 			var at := Look.along(paths[p.link], p.t)
-			draw_circle(at, 10, Look.INK)
-			draw_circle(at, 7, cols[p.link].lightened(0.45))
+			# crystals travel as slivers, runes as little tiles
+			var gem: bool = p.item == "data"
+			for q in [[4.0, Look.INK], [0.0, cols[p.link].lightened(0.45)]]:
+				var e: float = q[0]
+				if gem:
+					draw_colored_polygon(PackedVector2Array([at - Vector2(0, 12 + e), at + Vector2(7 + e, 0), at + Vector2(0, 12 + e), at - Vector2(7 + e, 0)]), q[1])
+				else:
+					draw_rect(Rect2(at - Vector2(7 + e, 7 + e), Vector2(14 + e * 2, 14 + e * 2)), q[1])
 
+	if picked != null:
+		if paths.has(picked):
+			draw_polyline(paths[picked], TEXT, 8.0 / minf(zoom, 1.0), true)
+		else:
+			picked = null
 	if mode == "wire" and held:
 		_loose_wire()
 
@@ -643,6 +734,11 @@ func _draw() -> void:
 		Look.big(self, p.pos + Vector2(-60, -34 - p.t * 46), p.s, 26, Color(GOLD, a), 1, 120)
 
 	draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE)
+	if picked != null and mode in ["", "cut", "done"]:
+		var at := cut_button()
+		draw_circle(at, CUT_R + 4, Look.INK)
+		draw_circle(at, CUT_R, BAD)
+		big(at - Vector2(CUT_R, 13), "Cut", 26, Look.INK, 1, CUT_R * 2)
 	_fit_button()
 	_top_bar()
 	_tray()
@@ -651,25 +747,21 @@ func _draw() -> void:
 		_toast()
 
 
-## Clean rooms have perforated floor tiles so the air can be pulled down through them.
+## Flagstones, laid in courses with the joints staggered. Fixed to the world, so they pan.
 func _floor() -> void:
-	var tile := 160.0 * zoom
-	var o := Vector2(fposmod(-cam.x * zoom, tile), fposmod(-cam.y * zoom, tile)) - Vector2(tile, tile)
-	var nx := int(vs.x / tile) + 2
-	var ny := int(vs.y / tile) + 2
-	for x in nx + 1:
-		draw_line(Vector2(o.x + x * tile, top), Vector2(o.x + x * tile, vs.y), Look.JOINT, 2.0)
-	for y in ny + 1:
-		draw_line(Vector2(0, o.y + y * tile), Vector2(vs.x, o.y + y * tile), Look.JOINT, 2.0)
-	if zoom < 0.6:
-		return
-	var s := 5.0 * zoom
-	for x in nx:
-		for y in ny:
-			var at := o + Vector2(x, y) * tile
-			for i in 4:
-				for j in 4:
-					draw_rect(Rect2(at + Vector2(i + 0.5, j + 0.5) * tile * 0.25 - Vector2(s, s) * 0.5, Vector2(s, s)), Look.JOINT)
+	var view := Rect2(cam, vs / zoom)
+	var row := floori(view.position.y / 140.0)
+	while row * 140.0 < view.end.y:
+		var y0 := (row * 140.0 - cam.y) * zoom
+		draw_line(Vector2(0, y0), Vector2(vs.x, y0), Look.JOINT, 3.0)
+		var off := 130.0 if posmod(row, 2) == 1 else 0.0
+		var i := floori((view.position.x - off) / 260.0)
+		while i * 260.0 + off < view.end.x:
+			# no two flagstones are quite the same width
+			var x0 := (i * 260.0 + off + posmod(i * 37 + row * 53, 60) - 30 - cam.x) * zoom
+			draw_line(Vector2(x0, y0), Vector2(x0, y0 + 140.0 * zoom), Look.JOINT, 3.0)
+			i += 1
+		row += 1
 
 
 func _loose_wire() -> void:
@@ -737,26 +829,26 @@ func _node(n: Dictionary) -> void:
 	if power <= 0.0:
 		film = film.lerp(Look.INK, 0.6)
 	var c := r.position + Vector2(64, 68)
-	Look.wafer(self, c, 34, film, n.prog, col, Look.WELL)
+	Look.stone(self, c, 34, film, n.prog, col, Look.WELL)
 	icon(k, c - Vector2(16, 16), 4, Look.on(film))
 
 	var x := r.position.x + 116
 	var tier: int = lab.combo_tier(n)
 	if zoom < 0.5:
-		Look.big(self, Vector2(x, r.position.y + 46), n.name, 40, TEXT, 0, 112)
+		Look.big(self, Vector2(x, r.position.y + 46), titles[n.id], 40, TEXT, 0, 112)
 	else:
-		Look.big(self, Vector2(x, r.position.y + 32), n.name, 24, TEXT, 0, 112)
+		Look.big(self, Vector2(x, r.position.y + 32), titles[n.id], 24, TEXT, 0, 112)
 		var speed: float = lab.speed(sk)
 		var line := ""
 		match k:
 			"vein":
-				line = "%s data/s" % fmt(speed, true) if _has_out(n) else "wire me up"
+				line = "%s/s" % fmt(speed, true) if _has_out(n) else "not joined"
 			"forge":
 				line = "runs %d%%" % roundi(speed * lab.combo(n) * 100)
 			"uplink":
-				line = "%s a chip" % fmt(lab.chip_value(n))
+				line = "%s a rune" % fmt(lab.chip_value(n))
 		if power <= 0.0:
-			line = "no power"
+			line = "no mana"
 		text(Vector2(x, r.position.y + 80), line, 20, BAD if power <= 0.0 else DIM)
 		if k == "vein":
 			text(Vector2(x, r.position.y + 104), "%s dug" % fmt(n.made), 18, DIM)
@@ -766,7 +858,7 @@ func _node(n: Dictionary) -> void:
 				draw_rect(Rect2(x + i * 9, r.position.y + 92, 6, 12), ITEM_COL[Lab.KINDS[k].in] if i < n.buf else Look.WELL)
 
 	if tier > 0 and zoom < 0.5:
-		# too small to read: a gold edge means in step
+		# too small to read: a gold edge means harmony
 		if lab.in_step(n):
 			draw_rect(Rect2(r.position + Vector2(24, -16), Vector2(NS.x - 48, 16)), GOLD)
 	elif tier > 0:
@@ -848,7 +940,7 @@ func _top_bar() -> void:
 	if testing:
 		text(Vector2(26, y + 42), "TEST %dx · %s" % [speed_up, dur(lab.played)], 20, BAD, 2, vs.x - 52)
 
-	# one wafer per skill: the film colour is the level, the ring is the way to the next
+	# one rune stone per skill: its colour is the level, the ring is the way to the next
 	var n := Lab.SKILLS.size()
 	var w := (vs.x - 40.0) / n
 	var r := minf(38.0, w * 0.5 - 10.0)
@@ -861,7 +953,7 @@ func _top_bar() -> void:
 		if glow.has(k):
 			draw_circle(c, r + 10 + 26 * (1.0 - glow[k] / 1.6), Color(TEXT, 0.8 * glow[k] / 1.6))
 		draw_circle(c, r + 11, Look.SLAB)
-		Look.wafer(self, c, r, film, f, KIND_COL[kind], Look.WELL)
+		Look.stone(self, c, r, film, f, KIND_COL[kind], Look.WELL)
 		big(c - Vector2(r, 16), str(lab.level(k)), 32, Look.on(film), 1, r * 2)
 		if w > 150.0:
 			big(c + Vector2(r + 20, -22), Lab.SKILLS[k].name, 19, TEXT, 0, w - r * 2 - 40)
@@ -873,10 +965,10 @@ func _top_bar() -> void:
 	_cells(Rect2(26, y + 208, vs.x - 52, 24))
 
 
-## The shared power budget, one block per cell, coloured by the skill using it.
+## The shared mana, one block each, coloured by the skill using it.
 func _cells(r: Rect2) -> void:
 	draw_rect(r.grow(4), Look.SLAB)
-	big(r.position + Vector2(8, 5), "POWER", 14, TEXT)
+	big(r.position + Vector2(8, 5), "MANA", 14, TEXT)
 	var total: int = lab.power_total()
 	var x0 := r.position.x + 76
 	var w := minf(30.0, (r.end.x - x0) / total)
@@ -898,8 +990,8 @@ func _tray() -> void:
 		var over := finger.y >= y0
 		if over:
 			draw_rect(Rect2(0, y0, vs.x, tray), BAD)
-		big(Vector2(0, y0 + 70), "Scrap %s" % held.name, 40, Look.INK if over else TEXT, 1, vs.x)
-		text(Vector2(0, y0 + 148), "Drop here. Half the price comes back.", 22, Look.INK if over else DIM, 1, vs.x)
+		big(Vector2(0, y0 + 70), "Tear down %s" % lab.title(held), 40, Look.INK if over else TEXT, 1, vs.x)
+		text(Vector2(0, y0 + 148), "Drop it here. Half its price comes back.", 22, Look.INK if over else DIM, 1, vs.x)
 		return
 	for i in KIND_ORDER.size():
 		var k: String = KIND_ORDER[i]

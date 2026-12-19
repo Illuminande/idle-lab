@@ -1,6 +1,6 @@
 # Idle Lab
 
-A slow, offline incremental for Android, built around wiring machines together. Made with Godot 4.7.
+A slow, offline incremental for Android, about a rune workshop: dig crystal, forge runes, send them through a gate, and join it all with ley lines. Made with Godot 4.7.
 
 Install through [Obtainium](https://github.com/ImranR98/Obtainium) with this repo's address, or download `IdleLab.apk` from Releases.
 

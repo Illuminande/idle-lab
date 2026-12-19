@@ -1,5 +1,5 @@
 extends RefCounted
-## The panels that open over the board: power, tech, finds, menu and welcome back.
+## The panels that open over the board: mana, lore, relics, menu and welcome back.
 ## Each draw rebuilds `hits`, the list of tappable areas, so drawing and tapping agree.
 
 const Lab = preload("res://scripts/lab.gd")
@@ -35,7 +35,7 @@ func height() -> float:
 		"relics":
 			return 112 + Lab.RELICS.size() * 138 + 10
 		"menu":
-			return 800.0
+			return 832.0
 		"away":
 			return 286 + 40.0 * _away_lines().size()
 	return 0.0
@@ -91,9 +91,9 @@ func draw() -> void:
 func _power(r: Rect2) -> void:
 	var lab = m.lab
 	var spare: int = lab.power_spare()
-	_header(r, "Power", "%d spare of %d" % [spare, lab.power_total()], m.GOLD if spare > 0 else m.DIM)
+	_header(r, "Mana", "%d spare of %d" % [spare, lab.power_total()], m.GOLD if spare > 0 else m.DIM)
 	var gain := "full" if lab.using("ember") else "half"
-	m.text(r.position + Vector2(22, 82), "Each machine wants one cell. Extra cells overclock at %s gain." % gain, 19, m.DIM)
+	m.text(r.position + Vector2(22, 82), "Each building wants 1 mana. Extra mana overcharges it at %s gain." % gain, 19, m.DIM)
 	var i := 0
 	for k in Lab.SKILLS:
 		var kind: String = Lab.SKILLS[k].kind
@@ -103,7 +103,7 @@ func _power(r: Rect2) -> void:
 		m.big(at + Vector2(0, 22), Lab.SKILLS[k].name, 24, col)
 		var ps: float = lab.power_speed(k)
 		m.big(at + Vector2(200, 22), "%d%%" % roundi(lab.speed(k) * 100), 24, m.BAD if ps < 1.0 else m.GOLD if ps > 1.0 else m.TEXT, 2, 250)
-		# one square per machine; cells beyond that stand taller
+		# one square per building; mana beyond that stand taller
 		var want: int = lab.count(kind)
 		var have: int = lab.cells[k]
 		var w := minf(30.0, 450.0 / maxi(1, maxi(want, have)))
@@ -126,15 +126,15 @@ func _power(r: Rect2) -> void:
 		i += 1
 	var y := r.position.y + 100 + i * ROW_H
 	var cost: float = lab.cell_cost()
-	_button(Rect2(r.position.x + 22, y + 8, r.size.x - 44, 74), "Buy a cell for %s" % m.fmt(cost), "cell", null, lab.credits >= cost, 26)
-	m.text(Vector2(r.position.x, y + 120), "A free one comes in %s, from any skill." % plural(lab.levels_to_power(), "level"), 20, m.DIM, 1, r.size.x)
+	_button(Rect2(r.position.x + 22, y + 8, r.size.x - 44, 74), "Draw 1 more mana for %s" % m.fmt(cost), "cell", null, lab.credits >= cost, 26)
+	m.text(Vector2(r.position.x, y + 120), "Free mana comes in %s, from any skill." % plural(lab.levels_to_power(), "level"), 20, m.DIM, 1, r.size.x)
 
 
-## Levels 1 to 99 stand upright, one column per skill, filled with the film grown so far.
-## Techs sit at the height where they open, so the gap you see is the gap to go.
+## Levels 1 to 99 stand upright, one column per skill, filled with the stone's colours so far.
+## Lore sits at the height where they open, so the gap you see is the gap to go.
 func _tech(r: Rect2) -> void:
 	var lab = m.lab
-	_header(r, "Tech", "%d of %d" % [lab.techs.size(), Lab.TECHS.size()])
+	_header(r, "Lore", "%d of %d" % [lab.techs.size(), Lab.TECHS.size()])
 	var foot := r.position.y + 80 + CHART_H
 	var w := (r.size.x - 44) / Lab.SKILLS.size()
 	var step := CHART_H / Lab.MAX_LV
@@ -168,7 +168,7 @@ func _tech(r: Rect2) -> void:
 			var lines: PackedStringArray = m.wrap_text(t.name, 20, c.size.x - 16)
 			for j in lines.size():
 				m.text(c.position + Vector2(10, 28 + j * 23), lines[j], 20, ink)
-			var note: String = "have it" if have else m.fmt(t.cost) if lv >= t.lv else "level %d" % t.lv
+			var note: String = "learned" if have else m.fmt(t.cost) if lv >= t.lv else "level %d" % t.lv
 			m.text(c.position + Vector2(10, 76), note, 18, ink if ready else m.GOLD if have else m.DIM)
 			hits.append({"rect": c, "act": "pick", "arg": id})
 		col_i += 1
@@ -184,15 +184,15 @@ func _tech(r: Rect2) -> void:
 	var about: PackedStringArray = m.wrap_text(p.info, 20, r.size.x - 44)
 	for i in about.size():
 		m.text(Vector2(r.position.x + 22, y + 74 + i * 26), about[i], 20, m.DIM)
-	_button(Rect2(r.position.x + 22, y + 122, r.size.x - 44, 70), "Research" if why == "" else why, "research", picked, why == "", 24)
+	_button(Rect2(r.position.x + 22, y + 122, r.size.x - 44, 70), "Learn it" if why == "" else why, "research", picked, why == "", 24)
 
 
 func _relics(r: Rect2) -> void:
 	var lab = m.lab
-	_header(r, "Finds", "%d of %d in use" % [lab.slotted.size(), lab.slot_count()])
-	var note := "Things that turn up in the data. Tap one to plug it in."
+	_header(r, "Relics", "%d of %d in use" % [lab.slotted.size(), lab.slot_count()])
+	var note := "Found by chance while you work. Tap one to set it on its pedestal."
 	if lab.slot_count() < 2:
-		note = "Room for one. A second opens when your levels add up to %d (now %d)." % [Lab.SLOT2_LEVELS, lab.total_level()]
+		note = "One pedestal. A second rises when your levels add up to %d (now %d)." % [Lab.SLOT2_LEVELS, lab.total_level()]
 	m.text(r.position + Vector2(22, 82), note, 18, m.DIM)
 	var i := 0
 	for id in Lab.RELICS:
@@ -206,10 +206,10 @@ func _relics(r: Rect2) -> void:
 			m.draw_rect(Rect2(c.position, Vector2(c.size.x, 3)), RULE)
 		var ink: Color = Look.INK if use else m.TEXT if have else m.DIM
 		m.icon(id if have else "unknown", c.position + Vector2(14, 33), 8, ink if have else Look.WELL)
-		m.big(c.position + Vector2(96, 18), d.name if have else "Not yet", 22, ink, 0, c.size.x - 210)
+		m.big(c.position + Vector2(96, 18), d.name if have else "Undiscovered", 22, ink, 0, c.size.x - 210)
 		if have:
-			m.text(c.position + Vector2(96, 36), "plugged in" if use else "plug in", 18, ink if use else m.GOLD, 2, c.size.x - 110)
-		var body: String = d.info if have else "Might turn up while %s works: 1 in %s each time." % [Lab.SKILLS[d.skill].name, m.fmt(d.one_in)]
+			m.text(c.position + Vector2(96, 36), "in use" if use else "use", 18, ink if use else m.GOLD, 2, c.size.x - 110)
+		var body: String = d.info if have else "May be found by %s: 1 in %s each time." % [Lab.SKILLS[d.skill].name, m.fmt(d.one_in)]
 		var lines: PackedStringArray = m.wrap_text(body, 19, c.size.x - 112)
 		for j in lines.size():
 			m.text(c.position + Vector2(96, 66 + j * 25), lines[j], 19, ink if use else m.DIM)
@@ -220,10 +220,11 @@ func _relics(r: Rect2) -> void:
 func _menu(r: Rect2) -> void:
 	_header(r, "Menu", "%s in the lab · v%s" % [m.dur(m.lab.played), m.version()])
 	var y := r.position.y + 78
-	for l in ["Drag from a port to another machine to wire it. Tap a wire to cut it.",
-			"Two wires of the same length arrive together, and that pays.",
-			"Move a machine to see its wire lengths. Pinch to zoom.",
-			"Tap a machine to hear about it. Drop it at the bottom to scrap it.",
+	for l in ["Drag from a glowing point to another building to draw a ley line.",
+			"Tap a line to cut it, or pull its end off a building.",
+			"Two lines of equal length run in harmony, and that pays more.",
+			"Move a building to see how long its lines are. Pinch to zoom.",
+			"Tap a building to read about it. Drop it below to tear it down.",
 			"Work goes on while you're away, up to 24 hours. Saved by itself."]:
 		m.text(Vector2(r.position.x + 22, y + 12), l, 20, m.DIM)
 		y += 32
@@ -258,9 +259,9 @@ func _away_lines() -> Array:
 	for k in away.levels:
 		out.append(["%s went from %d to %d" % [Lab.SKILLS[k].name, away.levels[k][0], away.levels[k][1]], m.KIND_COL[Lab.SKILLS[k].kind]])
 	if away.power > 0:
-		out.append(["%s more to place" % plural(away.power, "power cell"), m.TEXT])
+		out.append(["%s more to place" % plural(away.power, "mana", "mana"), m.TEXT])
 	for id in away.relics:
-		out.append(["Turned up: %s" % Lab.RELICS[id].name, m.GOLD])
+		out.append(["Relic found: %s" % Lab.RELICS[id].name, m.GOLD])
 	if away.away > away.counted + 60:
 		out.append(["Only the first 24 hours count.", m.DIM])
 	return out
@@ -277,5 +278,5 @@ func _away(r: Rect2) -> void:
 	_button(Rect2(r.position.x + 22, r.end.y - 92, r.size.x - 44, 70), "Carry on", "close", null, true, 24)
 
 
-static func plural(n: int, word: String) -> String:
-	return "%d %s%s" % [n, word, "" if n == 1 else "s"]
+static func plural(n: int, word: String, many := "") -> String:
+	return "%d %s" % [n, word if n == 1 else many if many != "" else word + "s"]

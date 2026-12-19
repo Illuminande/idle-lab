@@ -183,8 +183,29 @@ func _run() -> void:
 		if main.node_at(q) == null and main.port_at(q) == null and main.in_port_at(q) == null:
 			spot = q
 			break
-	tap(main.screen(spot))
-	check(lab.links.size() == 2, "tapping a wire cuts it (%s)" % main.toast)
+	# a thumb's width off the line still finds it
+	tap(main.screen(spot) + Vector2(0, 34))
+	check(lab.links.size() == 3 and main.picked != null, "tapping near a line picks it")
+	await shot(out_dir + "/02c_cut.png")
+	tap(main.cut_button())
+	check(lab.links.size() == 2 and main.picked == null, "the cut button cuts it (%s)" % main.toast)
+
+	# pull a line's end off: dropped back it stays, dropped on the floor it is cut
+	var pl: Dictionary = lab.links[0]
+	var into = lab.node_by_id(pl.b)
+	var grab: Vector2 = main.screen(lab.in_port(into))
+	var src: int = pl.a
+	drag(grab, grab + Vector2(30, 30))
+	check(lab.links.size() == 2, "a small tug puts the line back")
+	tap(grab)
+	check(lab.links.size() == 2 and main.picked != null, "tapping the end picks the line")
+	tap(main.cut_button())
+	check(lab.links.size() == 1, "cut from the end")
+	lab.link(lab.node_by_id(src), into)
+	var sum0: int = lab.links.size()
+	drag(grab, main.screen(Vector2(40, 1010)))
+	check(lab.links.size() == sum0 - 1, "pulled off and dropped: line gone (%s)" % main.toast)
+	lab.link(lab.node_by_id(src), into)
 
 	# pan the board
 	var cam0: Vector2 = main.cam

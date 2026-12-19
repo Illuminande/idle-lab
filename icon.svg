@@ -1,8 +1,10 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="192" height="192" viewBox="0 0 192 192">
 <rect width="192" height="192" fill="#16130f"/>
-<path d="M0 64H192M0 128H192M64 0V192M128 0V192" stroke="#2a241d" stroke-width="3"/>
-<g fill="none" stroke-linejoin="miter"><path d="M0 34H40L102 96L40 158H0" stroke="#3b332a" stroke-width="20"/><path d="M0 34H40L102 96L40 158H0" stroke="#79c7ba" stroke-width="7"/></g>
-<circle cx="118" cy="96" r="52" fill="#3b332a"/>
-<path d="M133 132.9A40 40 0 1 0 103 132.9Z" fill="#d9ab58"/>
-<path d="M118 49A47 47 0 0 1 165 96" fill="none" stroke="#d98aa6" stroke-width="6"/>
+<path d="M0 46H192M0 146H192M60 0V46M140 0V46M24 46V146M172 46V146M84 146V192M150 146V192" stroke="#2a241d" stroke-width="4"/>
+<path d="M0 30H30L96 96L30 162H0" fill="none" stroke="#79c7ba" stroke-width="8"/>
+<path d="M96 96H192" stroke="#ad9be0" stroke-width="8"/>
+<path d="M148 100L130 135L96 148L62 133L46 96L62 60L98 45L133 61Z" fill="#8d6c33"/>
+<path d="M62 60L98 45L133 61L122 71L97 60L72 71Z" fill="#f0cf8d"/>
+<path d="M137 99L123 124L96 135L70 123L59 96L72 71L97 60L122 71Z" fill="#d9ab58"/>
+<path d="M86 120V74L112 92L86 104" fill="none" stroke="#15110c" stroke-width="8"/>
 </svg>

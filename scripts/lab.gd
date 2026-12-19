@@ -5,61 +5,55 @@ extends RefCounted
 ## Time moves two ways: step() animates every packet, advance() jumps ahead using the
 ## steady flow rates (offline gains, test speed-up, the year sim).
 
+## The ids (vein, data, uplink...) are in people's saves, so they keep their first names
+## from when this was a chip lab. Only "name" and "info" are shown.
 const KINDS := {
-	"vein": {"name": "Data Vein", "in": "", "out": "data", "cost": 15.0, "skill": "mining",
-		"info": "Digs 1 data a second."},
-	"forge": {"name": "Chip Forge", "in": "data", "out": "chip", "cost": 40.0, "skill": "forging",
-		"info": "Presses 2 data into 1 chip every 2s. Feed it from two veins, then match the wire lengths."},
-	"uplink": {"name": "Uplink", "in": "chip", "out": "", "cost": 60.0, "skill": "uploading",
-		"info": "Sells 1 chip a second. Feed it from two forges, then match the wire lengths."},
+	"vein": {"name": "Crystal Vein", "short": "Vein", "in": "", "out": "data", "cost": 15.0, "skill": "mining",
+		"info": "Yields 1 raw crystal a second."},
+	"forge": {"name": "Rune Forge", "short": "Forge", "in": "data", "out": "chip", "cost": 40.0, "skill": "forging",
+		"info": "Hammers 2 crystals into 1 rune every 2s. Feed it from two veins, then match the lengths of the lines."},
+	"uplink": {"name": "Waygate", "short": "Gate", "in": "chip", "out": "", "cost": 60.0, "skill": "uploading",
+		"info": "Sends 1 rune a second to far-off buyers, for gold. Feed it from two forges, then match the lengths of the lines."},
 }
-## One entry per skill. Adding a skill means adding it here plus a machine that uses it.
+## One entry per skill. Adding a skill means adding it here plus a building that uses it.
 const SKILLS := {
 	"mining": {"name": "Mining", "kind": "vein", "xp": 1.0},
-	"forging": {"name": "Forging", "kind": "forge", "xp": 2.0},
-	"uploading": {"name": "Uploading", "kind": "uplink", "xp": 2.4},
+	"forging": {"name": "Runeforging", "kind": "forge", "xp": 2.0},
+	"uploading": {"name": "Channeling", "kind": "uplink", "xp": 2.4},
 }
-## Three branches of three. Each needs the one before it, a skill level and credits.
+## Lore: three branches of three. Each needs the one before it, a skill level and gold.
 const TECHS := {
-	"veins1": {"name": "Softer Seams", "skill": "mining", "lv": 10, "cost": 2.0e3, "needs": "",
-		"info": "Data Veins mine 25% faster."},
-	"taps": {"name": "Third Port", "skill": "mining", "lv": 35, "cost": 4.0e5, "needs": "veins1",
-		"info": "Every machine can have 3 wires out instead of 2. Time to rewire."},
-	"veins2": {"name": "Night Shift", "skill": "mining", "lv": 75, "cost": 4.0e8, "needs": "taps",
-		"info": "Data Veins mine another 50% faster."},
-	"forge1": {"name": "Clean Shoes", "skill": "forging", "lv": 10, "cost": 3.0e3, "needs": "",
-		"info": "Chip Forges work 25% faster."},
-	"chorus": {"name": "Room for Four", "skill": "forging", "lv": 35, "cost": 6.0e5, "needs": "forge1",
-		"info": "Four wires into one machine now count for more than two. Forges run 2.5x, uplinks pay 3x."},
-	"forge2": {"name": "Thinner Lines", "skill": "forging", "lv": 75, "cost": 6.0e8, "needs": "chorus",
-		"info": "Chip Forges work another 50% faster."},
-	"band": {"name": "Repeat Buyers", "skill": "uploading", "lv": 10, "cost": 4.0e3, "needs": "",
-		"info": "Chips sell for 25% more."},
-	"core": {"name": "Second Meter", "skill": "uploading", "lv": 35, "cost": 8.0e5, "needs": "band",
-		"info": "5 more power cells to share out."},
-	"golden": {"name": "Paid Up Front", "skill": "uploading", "lv": 75, "cost": 8.0e8, "needs": "core",
-		"info": "Chips sell for double."},
+	"veins1": {"name": "Singing Picks", "skill": "mining", "lv": 10, "cost": 2.0e3, "needs": "",
+		"info": "Crystal Veins yield 25% faster."},
+	"taps": {"name": "Third Line", "skill": "mining", "lv": 35, "cost": 4.0e5, "needs": "veins1",
+		"info": "Every building can send out 3 ley lines instead of 2. Time to redraw."},
+	"veins2": {"name": "The Deep Seam", "skill": "mining", "lv": 75, "cost": 4.0e8, "needs": "taps",
+		"info": "Crystal Veins yield another 50% faster."},
+	"forge1": {"name": "Moonlit Quench", "skill": "forging", "lv": 10, "cost": 3.0e3, "needs": "",
+		"info": "Rune Forges work 25% faster."},
+	"chorus": {"name": "Fourfold Binding", "skill": "forging", "lv": 35, "cost": 6.0e5, "needs": "forge1",
+		"info": "Four lines into one building now count for more than two. Forges run 2.5x, waygates pay 3x."},
+	"forge2": {"name": "Runes That Carve Runes", "skill": "forging", "lv": 75, "cost": 6.0e8, "needs": "chorus",
+		"info": "Rune Forges work another 50% faster."},
+	"band": {"name": "Farther Shores", "skill": "uploading", "lv": 10, "cost": 4.0e3, "needs": "",
+		"info": "Runes fetch 25% more gold."},
+	"core": {"name": "Second Spring", "skill": "uploading", "lv": 35, "cost": 8.0e5, "needs": "band",
+		"info": "A new mana spring under the floor: 5 more mana to share out."},
+	"golden": {"name": "The Dragon Buys", "skill": "uploading", "lv": 75, "cost": 8.0e8, "needs": "core",
+		"info": "Runes fetch double the gold."},
 }
 ## Found once each, while that skill works. "one_in" is the chance per item made.
 const RELICS := {
-	"antenna": {"name": "Missed Call", "skill": "uploading", "one_in": 6.0e5,
-		"info": "It rings once and hangs up, so the others call back. Uploading also trains Mining and Forging, for 20% of the XP."},
-	"prism": {"name": "Choir Practice", "skill": "mining", "one_in": 3.0e7,
-		"info": "Forges fed by two or more wires run another 0.5x faster."},
-	"ember": {"name": "Borrowed Extension Lead", "skill": "forging", "one_in": 5.0e7,
-		"info": "Overclocking gives full gain instead of half."},
-	"fuse": {"name": "I Pass My Neighbour", "skill": "mining", "one_in": 5.0e8,
-		"info": "A very small, very loud generator. 8 more power cells."},
+	"antenna": {"name": "Echo Shell", "skill": "uploading", "one_in": 6.0e5,
+		"info": "Repeats every lesson it hears. Channeling also trains Mining and Runeforging, for 20% of the XP."},
+	"prism": {"name": "Twinned Crystal", "skill": "mining", "one_in": 3.0e7,
+		"info": "Two grown as one. Forges fed by two or more lines run another 0.5x faster."},
+	"ember": {"name": "Ember of the First Forge", "skill": "forging", "one_in": 5.0e7,
+		"info": "It has never gone out. Overcharging gives full gain instead of half."},
+	"fuse": {"name": "Bottled Storm", "skill": "mining", "one_in": 5.0e8,
+		"info": "Still thundering if you hold it to your ear. 8 more mana."},
 }
-## Every machine gets a name of its own, so you can tell who is holding up the line.
-const NAMES := ["Patience", "Sunday", "Blessing", "Godspower", "Comfort", "Monday", "Precious", "Goodluck",
-	"Mercy", "Innocent", "Friday", "Charity", "Emeka", "Peace", "Lucky", "Ngozi", "Wisdom", "Joy", "Tunde",
-	"Favour", "Moses", "Bukola", "Endurance", "Gift", "Segun", "Faith", "Saturday", "Amaka", "Justice",
-	"Hope", "Ifeanyi", "Promise", "Queen", "Bassey", "Happiness", "Kelechi", "Victory", "Aisha", "Prosper",
-	"Glory", "Musa", "Beauty", "Chidi", "Marvellous", "Yetunde", "Success", "Efe", "Grace", "Osaze",
-	"Miracle", "Halima", "Destiny", "Uche", "Thankgod", "Folake", "Praise", "Danjuma", "Loveth", "Obinna",
-	"Testimony", "Zainab", "Courage", "Kemi", "Onome"]
-const ITEM_NAME := {"data": "Data", "chip": "Chips"}
+const ITEM_NAME := {"data": "Crystals", "chip": "Runes"}
 
 const MAX_LV := 99
 const XP_BASE := 80.0        # xp from level 1 to 2
@@ -134,17 +128,31 @@ func start() -> void:
 
 
 func add_node(kind: String, pos: Vector2) -> Dictionary:
-	var n := {"id": _next_id, "kind": kind, "pos": pos, "buf": 0, "prog": 0.0, "rr": 0, "name": _new_name(), "made": 0.0}
+	var n := {"id": _next_id, "kind": kind, "pos": pos, "buf": 0, "prog": 0.0, "rr": 0, "made": 0.0}
 	_next_id += 1
 	nodes.append(n)
 	_by_id[n.id] = n
 	return n
 
 
-## A name nobody in the lab has yet.
-func _new_name() -> String:
-	var free := NAMES.filter(func(x): return not nodes.any(func(n): return n.name == x))
-	return (free if not free.is_empty() else NAMES)[rng.randi() % (free.size() if not free.is_empty() else NAMES.size())]
+## "Forge III": buildings of a kind are counted in the order they were built.
+func title(n: Dictionary) -> String:
+	var i := 0
+	for q in nodes:
+		if q.kind == n.kind:
+			i += 1
+			if q.id == n.id:
+				break
+	return "%s %s" % [KINDS[n.kind].short, roman(i)]
+
+
+static func roman(n: int) -> String:
+	var out := ""
+	for p in [[100, "C"], [90, "XC"], [50, "L"], [40, "XL"], [10, "X"], [9, "IX"], [5, "V"], [4, "IV"], [1, "I"]]:
+		while n >= p[0]:
+			out += p[1]
+			n -= p[0]
+	return out
 
 
 func node_by_id(id: int):
@@ -225,13 +233,13 @@ func _work(skill: String, items: float) -> void:
 func tech_block(id: String) -> String:
 	var t: Dictionary = TECHS[id]
 	if techs.has(id):
-		return "Already researched."
+		return "You know this already."
 	if t.needs != "" and not techs.has(t.needs):
-		return "Research %s first." % TECHS[t.needs].name
+		return "Learn %s first." % TECHS[t.needs].name
 	if level(t.skill) < t.lv:
 		return "Needs %s level %d." % [SKILLS[t.skill].name, t.lv]
 	if credits < t.cost:
-		return "Not enough credits yet."
+		return "Not enough gold yet."
 	return ""
 
 
@@ -345,11 +353,11 @@ func speed(skill: String) -> float:
 func shift_power(skill: String, by: int) -> String:
 	if by > 0:
 		if power_spare() <= 0:
-			return "No spare power. Take a cell from another skill first."
+			return "No spare mana. Take some from another skill first."
 		if cells[skill] >= cell_cap(skill):
-			return "%s is already at full overclock." % SKILLS[skill].name
+			return "%s can't hold any more mana." % SKILLS[skill].name
 	elif cells[skill] <= 0:
-		return "%s has no power to take." % SKILLS[skill].name
+		return "%s has no mana to take." % SKILLS[skill].name
 	cells[skill] += by
 	return ""
 
@@ -406,7 +414,7 @@ func in_port(n: Dictionary) -> Vector2:
 	return n.pos + Vector2(0, NODE_SIZE.y * 0.5)
 
 
-## "a Data Vein", "an Uplink".
+## "a Rune Forge", "an ...".
 static func a_name(kind: String) -> String:
 	var nm: String = KINDS[kind].name
 	return ("an " if nm[0] in "AEIOU" else "a ") + nm
@@ -435,22 +443,22 @@ func feeders(n: Dictionary) -> int:
 ## Returns "" when the wire is allowed, otherwise the reason it isn't.
 func can_link(a: Dictionary, b: Dictionary) -> String:
 	if a.id == b.id:
-		return "A machine can't wire into itself."
+		return "A line can't loop back on itself."
 	var out: String = KINDS[a.kind].out
 	var want: String = KINDS[b.kind].in
 	if out == "":
-		return "Uplinks only take things in."
+		return "A waygate only takes runes in."
 	if want == "":
 		return "Veins don't take anything in."
 	if out != want:
 		return "%s can't go into %s." % [ITEM_NAME[out], a_name(b.kind)]
 	for l in links:
 		if l.a == a.id and l.b == b.id:
-			return "Those are already wired."
+			return "Those two are already joined."
 	if outs(a) >= out_max():
-		return "Only %d wires out of each machine. Tap one to cut it." % out_max()
+		return "Only %d lines out of each building. Tap one to cut it." % out_max()
 	if feeders(b) >= IN_MAX:
-		return "Only %d wires into each machine. Tap one to cut it." % IN_MAX
+		return "Only %d lines into each building. Tap one to cut it." % IN_MAX
 	return ""
 
 
@@ -532,7 +540,7 @@ func combo_name(n: Dictionary) -> String:
 	if t == 0:
 		return ""
 	if in_step(n):
-		return "four in step" if t == 2 else "in step"
+		return "four in harmony" if t == 2 else "harmony"
 	return "four" if t == 2 else "pair"
 
 
@@ -749,7 +757,7 @@ func offline(seconds: float) -> Dictionary:
 func to_dict() -> Dictionary:
 	var ns := []
 	for n in nodes:
-		ns.append({"id": n.id, "kind": n.kind, "x": n.pos.x, "y": n.pos.y, "buf": n.buf, "prog": n.prog, "name": n.name, "made": n.made})
+		ns.append({"id": n.id, "kind": n.kind, "x": n.pos.x, "y": n.pos.y, "buf": n.buf, "prog": n.prog, "made": n.made})
 	return {"v": 1, "nodes": ns, "links": links.duplicate(true), "xp": xp.duplicate(), "cells": cells.duplicate(),
 		"techs": techs.keys(), "relics": relics.keys(), "slotted": slotted.duplicate(), "credits": credits,
 		"played": played, "bought": bought.duplicate(), "cells_bought": cells_bought, "next_id": _next_id}
@@ -760,8 +768,7 @@ func to_dict() -> Dictionary:
 func from_dict(d: Dictionary) -> void:
 	for n in d.get("nodes", []):
 		if KINDS.has(n.kind):
-			var m := {"id": int(n.id), "kind": n.kind, "pos": Vector2(n.x, n.y), "buf": int(n.buf), "prog": float(n.prog), "rr": 0, "name": "", "made": float(n.get("made", 0.0))}
-			m.name = str(n.get("name", _new_name()))  # saves from 1.0 have no names
+			var m := {"id": int(n.id), "kind": n.kind, "pos": Vector2(n.x, n.y), "buf": int(n.buf), "prog": float(n.prog), "rr": 0, "made": float(n.get("made", 0.0))}
 			nodes.append(m)
 			_by_id[m.id] = m
 	for l in d.get("links", []):

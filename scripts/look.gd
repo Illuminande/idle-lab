@@ -1,15 +1,15 @@
 extends RefCounted
 ## Colours, lettering and shapes.
 ##
-## A chip lab on the night shift: the floor is nearly dark and its amber safe light is
-## kept for things you can press or have earned.
-## Wafers take the colour a real one shows as its oxide film thickens.
+## An arcane workshop at night: the stone floor is nearly dark and gold is kept for
+## things you can press or have earned.
+## Rune stones take on colour as a skill grows, the way heated metal and thin films do.
 
 const ROOM := Color("#16130f")
-const JOINT := Color("#221d17")   # gaps and holes in the floor tiles
+const JOINT := Color("#221d17")   # gaps between the flagstones
 const SHADE := Color("#0d0b09")
-const INK := Color("#15110c")     # lettering on light colours, sleeves around wires
-const SLAB := Color("#2a241d")    # machines, panels and the tray
+const INK := Color("#15110c")     # lettering on light colours, sleeves around ley lines
+const SLAB := Color("#2a241d")    # buildings, panels and the tray
 const WELL := Color("#3b332a")    # empty slots and grooves on a slab
 const TEXT := Color("#e4dac8")
 const DIM := Color("#a1947f")
@@ -75,7 +75,7 @@ static func big(c: CanvasItem, at: Vector2, t: String, h: float, col: Color, ali
 	c.draw_string(face(), Vector2(x, at.y + h * 0.5 + size * 0.357), t, HORIZONTAL_ALIGNMENT_LEFT, -1, size, col)
 
 
-## The machine bodies: a bitten-off block, a chamber with cut corners, a stepped mast.
+## The building outlines: a rough outcrop, an anvil, a gatehouse with two towers.
 static func body(kind: String, r: Rect2) -> PackedVector2Array:
 	var p := r.position
 	var w := r.size.x
@@ -83,32 +83,41 @@ static func body(kind: String, r: Rect2) -> PackedVector2Array:
 	var pts := []
 	match kind:
 		"vein":
-			pts = [[0, 0], [w, 0], [w, h], [0, h], [0, h * 0.86], [14, h * 0.78], [0, h * 0.70], [0, h * 0.58], [14, h * 0.5], [0, h * 0.42], [0, h * 0.30], [14, h * 0.22], [0, h * 0.14]]
+			pts = [[0, 34], [20, 8], [42, 15], [66, -4], [92, 12], [w - 70, 6], [w - 44, -3], [w - 14, 10], [w, 38], [w - 5, h - 22], [w - 24, h], [w - 96, h - 6], [60, h + 2], [18, h - 6], [4, h - 30]]
 		"forge":
-			pts = [[24, 0], [w - 24, 0], [w, 24], [w, h - 24], [w - 24, h], [24, h], [0, h - 24], [0, 24]]
+			pts = [[0, 0], [w, 0], [w, 26], [w - 14, 44], [w - 14, h - 34], [w, h - 16], [w, h], [0, h], [0, h - 16], [14, h - 34], [14, 44], [0, 26]]
 		_:
-			pts = [[0, 22], [w - 72, 22], [w - 72, 11], [w - 36, 11], [w - 36, 0], [w, 0], [w, h], [0, h]]
+			pts = [[0, -8], [10, -8], [10, 0], [20, 0], [20, -8], [30, -8], [30, 12], [w - 30, 12], [w - 30, -8], [w - 20, -8], [w - 20, 0], [w - 10, 0], [w - 10, -8], [w, -8], [w, h], [0, h]]
 	var out := PackedVector2Array()
 	for q in pts:
 		out.append(p + Vector2(q[0], q[1]))
 	return out
 
 
-## A wafer with its flat edge at the bottom, and a ring that fills clockwise.
-static func wafer(c: CanvasItem, at: Vector2, r: float, film_col: Color, f: float, ring: Color, groove: Color) -> void:
-	var pts := PackedVector2Array()
-	for i in 37:
-		var a := PI * 0.5 + 0.42 + (TAU - 0.84) * i / 36.0
-		pts.append(at + Vector2(cos(a), sin(a)) * r)
-	c.draw_colored_polygon(pts, film_col)
-	# the film is thinner at the rim, so the edge shows an earlier colour
-	c.draw_arc(at, r - 2.5, PI * 0.5 + 0.42, PI * 2.5 - 0.42, 36, film_col.darkened(0.22), 3.0, true)
+## Corners of a hand-cut stone, as [angle in turns, share of the radius].
+const STONE := [[0.02, 0.97], [0.13, 1.0], [0.24, 0.94], [0.36, 1.0], [0.49, 0.95], [0.61, 1.0], [0.75, 0.96], [0.88, 1.0]]
+
+## A rune stone with bevelled edges, and a ring that fills clockwise.
+static func stone(c: CanvasItem, at: Vector2, r: float, col: Color, f: float, ring: Color, groove: Color) -> void:
+	var rim := PackedVector2Array()
+	var face_pts := PackedVector2Array()
+	for q in STONE:
+		var d: Vector2 = Vector2.from_angle(q[0] * TAU) * r * q[1]
+		rim.append(at + d)
+		face_pts.append(at + d * 0.8)
+	c.draw_circle(at, r, groove)
+	for i in rim.size():
+		var j := (i + 1) % rim.size()
+		# light comes from the upper left
+		var n := ((rim[i] + rim[j]) * 0.5 - at).normalized().dot(Vector2(-0.6, -0.8))
+		c.draw_colored_polygon(PackedVector2Array([rim[i], rim[j], face_pts[j], face_pts[i]]), col.lightened(0.28 * n) if n > 0 else col.darkened(-0.42 * n))
+	c.draw_colored_polygon(face_pts, col)
 	c.draw_arc(at, r + 6, 0, TAU, 40, groove, 5.0, true)
 	if f > 0.005:
 		c.draw_arc(at, r + 6, -PI * 0.5, -PI * 0.5 + TAU * clampf(f, 0, 1), 40, ring, 5.0, true)
 
 
-## A circuit trace: straight out, one 45 degree run, straight in. Its length is what
+## A ley line: straight out, one 45 degree run, straight in. Its length is what
 ## Lab.trace_len works out, so wires that look matched are matched.
 static func trace(a: Vector2, b: Vector2, stub: float) -> PackedVector2Array:
 	var p := a + Vector2(stub, 0)
