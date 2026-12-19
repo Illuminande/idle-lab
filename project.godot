@@ -6,7 +6,7 @@ config_version=5
 [application]
 
 config/name="Idle Lab"
-config/version="1.4.1"
+config/version="1.5.0"
 config/description="Wire a tech lab together. Mine data, forge chips, upload."
 run/max_fps=60
 run/main_scene="res://main.tscn"
