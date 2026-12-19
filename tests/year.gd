@@ -11,6 +11,7 @@ func _initialize() -> void:
 	var lab = Lab.new()
 	lab.rng.seed = int(a[2]) if a.size() > 2 else 1
 	lab.start()
+	lab.matched = a.size() <= 3 or a[3] == "matched"
 	var marks := [60, 300, 600, 1800, 3600, 4 * 3600, 86400, 3 * 86400, 7 * 86400, 14 * 86400, 30 * 86400, 60 * 86400, 90 * 86400, 180 * 86400, 270 * 86400, 365 * 86400]
 	var seen := {}
 	var t := 0.0

@@ -115,7 +115,9 @@ func _run() -> void:
 	drag(out_of.call(v2), scr(f) + Vector2(4, NS.y * 0.5))
 	drag(out_of.call(f), mid_of.call(u))
 	check(lab.links.size() == 3, "three wires made (%d)" % lab.links.size())
-	check(lab.combo(f) == 1.5, "forge resonance x1.5")
+	check(lab.combo(f) == 1.5 and not lab.in_step(f), "two wires, %d apart: forge x1.5" % lab.spread(f))
+	drag(mid_of.call(f), mid_of.call(f) - Vector2(0, 95))
+	check(lab.in_step(f) and lab.combo(f) == 2.0, "moved into step: x2 (%s)" % main.toast)
 	# duplicate refused
 	drag(out_of.call(v1), mid_of.call(f))
 	check(lab.links.size() == 3, "duplicate refused (%s)" % main.toast)

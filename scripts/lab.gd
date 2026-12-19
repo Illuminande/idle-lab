@@ -7,11 +7,11 @@ extends RefCounted
 
 const KINDS := {
 	"vein": {"name": "Data Vein", "in": "", "out": "data", "cost": 15.0, "skill": "mining",
-		"info": "Mines 1 data every second."},
+		"info": "Digs 1 data a second."},
 	"forge": {"name": "Chip Forge", "in": "data", "out": "chip", "cost": 40.0, "skill": "forging",
-		"info": "Turns 2 data into 1 chip every 2s. Wire 2+ veins in for Resonance."},
+		"info": "Presses 2 data into 1 chip every 2s. Feed it from two veins, then match the wire lengths."},
 	"uplink": {"name": "Uplink", "in": "chip", "out": "", "cost": 60.0, "skill": "uploading",
-		"info": "Uploads 1 chip a second for credits. Wire 2+ forges in for Resonance."},
+		"info": "Sells 1 chip a second. Feed it from two forges, then match the wire lengths."},
 }
 ## One entry per skill. Adding a skill means adding it here plus a machine that uses it.
 const SKILLS := {
@@ -21,36 +21,44 @@ const SKILLS := {
 }
 ## Three branches of three. Each needs the one before it, a skill level and credits.
 const TECHS := {
-	"veins1": {"name": "Deep Veins", "skill": "mining", "lv": 10, "cost": 2.0e3, "needs": "",
+	"veins1": {"name": "Softer Seams", "skill": "mining", "lv": 10, "cost": 2.0e3, "needs": "",
 		"info": "Data Veins mine 25% faster."},
-	"taps": {"name": "Triple Taps", "skill": "mining", "lv": 35, "cost": 4.0e5, "needs": "veins1",
+	"taps": {"name": "Third Port", "skill": "mining", "lv": 35, "cost": 4.0e5, "needs": "veins1",
 		"info": "Every machine can have 3 wires out instead of 2. Time to rewire."},
-	"veins2": {"name": "Core Drill", "skill": "mining", "lv": 75, "cost": 4.0e8, "needs": "taps",
+	"veins2": {"name": "Night Shift", "skill": "mining", "lv": 75, "cost": 4.0e8, "needs": "taps",
 		"info": "Data Veins mine another 50% faster."},
-	"forge1": {"name": "Cool Anvils", "skill": "forging", "lv": 10, "cost": 3.0e3, "needs": "",
+	"forge1": {"name": "Clean Shoes", "skill": "forging", "lv": 10, "cost": 3.0e3, "needs": "",
 		"info": "Chip Forges work 25% faster."},
-	"chorus": {"name": "Chorus", "skill": "forging", "lv": 35, "cost": 6.0e5, "needs": "forge1",
-		"info": "New wiring combo: 4 sources into one machine. Forges run 2.5x, uplinks pay 3x."},
-	"forge2": {"name": "Nano Molds", "skill": "forging", "lv": 75, "cost": 6.0e8, "needs": "chorus",
+	"chorus": {"name": "Room for Four", "skill": "forging", "lv": 35, "cost": 6.0e5, "needs": "forge1",
+		"info": "Four wires into one machine now count for more than two. Forges run 2.5x, uplinks pay 3x."},
+	"forge2": {"name": "Thinner Lines", "skill": "forging", "lv": 75, "cost": 6.0e8, "needs": "chorus",
 		"info": "Chip Forges work another 50% faster."},
-	"band": {"name": "Wide Band", "skill": "uploading", "lv": 10, "cost": 4.0e3, "needs": "",
+	"band": {"name": "Repeat Buyers", "skill": "uploading", "lv": 10, "cost": 4.0e3, "needs": "",
 		"info": "Chips sell for 25% more."},
-	"core": {"name": "Power Core", "skill": "uploading", "lv": 35, "cost": 8.0e5, "needs": "band",
+	"core": {"name": "Second Meter", "skill": "uploading", "lv": 35, "cost": 8.0e5, "needs": "band",
 		"info": "5 more power cells to share out."},
-	"golden": {"name": "Golden Signal", "skill": "uploading", "lv": 75, "cost": 8.0e8, "needs": "core",
+	"golden": {"name": "Paid Up Front", "skill": "uploading", "lv": 75, "cost": 8.0e8, "needs": "core",
 		"info": "Chips sell for double."},
 }
 ## Found once each, while that skill works. "one_in" is the chance per item made.
 const RELICS := {
-	"antenna": {"name": "Old Antenna", "skill": "uploading", "one_in": 6.0e5,
-		"info": "Skill link: uploading also trains Mining and Forging, for 20% of the XP."},
-	"prism": {"name": "Cracked Prism", "skill": "mining", "one_in": 3.0e7,
-		"info": "Resonance and Chorus make forges run 0.5x faster still."},
-	"ember": {"name": "Ember Core", "skill": "forging", "one_in": 5.0e7,
+	"antenna": {"name": "Missed Call", "skill": "uploading", "one_in": 6.0e5,
+		"info": "It rings once and hangs up, so the others call back. Uploading also trains Mining and Forging, for 20% of the XP."},
+	"prism": {"name": "Choir Practice", "skill": "mining", "one_in": 3.0e7,
+		"info": "Forges fed by two or more wires run another 0.5x faster."},
+	"ember": {"name": "Borrowed Extension Lead", "skill": "forging", "one_in": 5.0e7,
 		"info": "Overclocking gives full gain instead of half."},
-	"fuse": {"name": "Lucky Fuse", "skill": "mining", "one_in": 5.0e8,
-		"info": "8 more power cells to share out."},
+	"fuse": {"name": "I Pass My Neighbour", "skill": "mining", "one_in": 5.0e8,
+		"info": "A very small, very loud generator. 8 more power cells."},
 }
+## Every machine gets a name of its own, so you can tell who is holding up the line.
+const NAMES := ["Patience", "Sunday", "Blessing", "Godspower", "Comfort", "Monday", "Precious", "Goodluck",
+	"Mercy", "Innocent", "Friday", "Charity", "Emeka", "Peace", "Lucky", "Ngozi", "Wisdom", "Joy", "Tunde",
+	"Favour", "Moses", "Bukola", "Endurance", "Gift", "Segun", "Faith", "Saturday", "Amaka", "Justice",
+	"Hope", "Ifeanyi", "Promise", "Queen", "Bassey", "Happiness", "Kelechi", "Victory", "Aisha", "Prosper",
+	"Glory", "Musa", "Beauty", "Chidi", "Marvellous", "Yetunde", "Success", "Efe", "Grace", "Osaze",
+	"Miracle", "Halima", "Destiny", "Uche", "Thankgod", "Folake", "Praise", "Danjuma", "Loveth", "Obinna",
+	"Testimony", "Zainab", "Courage", "Kemi", "Onome"]
 const ITEM_NAME := {"data": "Data", "chip": "Chips"}
 
 const MAX_LV := 99
@@ -74,6 +82,8 @@ const FORGE_NEED := 2
 const CHIP_VALUE := 10.0
 const BUF_CAP := 12
 const IN_MAX := 4
+const STEP_GAP := 20.0      # wires this close in length land together
+const STUB := 34.0           # straight run where a wire leaves or enters
 const PACKET_SPEED := 340.0
 const COST_GROWTH := 2.0
 const SCRAP_REFUND := 0.5
@@ -95,6 +105,7 @@ var played := 0.0        # seconds of lab time, offline included
 var bought := {"vein": 0, "forge": 0, "uplink": 0}
 var events: Array = []   # for the view, cleared by it
 var rng := RandomNumberGenerator.new()
+var matched := false     # the year sim has no layout, so it can call every wire matched
 var _lv := {}
 var _by_id := {}
 var _next_id := 1
@@ -115,7 +126,7 @@ func _init() -> void:
 func start() -> void:
 	add_node("vein", Vector2(30, 330))
 	add_node("vein", Vector2(30, 600))
-	add_node("forge", Vector2(420, 460))
+	add_node("forge", Vector2(420, 560))
 	add_node("uplink", Vector2(220, 820))
 	cells.mining = 2
 	cells.forging = 1
@@ -123,11 +134,17 @@ func start() -> void:
 
 
 func add_node(kind: String, pos: Vector2) -> Dictionary:
-	var n := {"id": _next_id, "kind": kind, "pos": pos, "buf": 0, "prog": 0.0, "rr": 0}
+	var n := {"id": _next_id, "kind": kind, "pos": pos, "buf": 0, "prog": 0.0, "rr": 0, "name": _new_name(), "made": 0.0}
 	_next_id += 1
 	nodes.append(n)
 	_by_id[n.id] = n
 	return n
+
+
+## A name nobody in the lab has yet.
+func _new_name() -> String:
+	var free := NAMES.filter(func(x): return not nodes.any(func(n): return n.name == x))
+	return (free if not free.is_empty() else NAMES)[rng.randi() % (free.size() if not free.is_empty() else NAMES.size())]
 
 
 func node_by_id(id: int):
@@ -460,7 +477,7 @@ func link_by_id(id: int):
 	return null
 
 
-## 0 = nothing, 1 = Resonance (2+ sources), 2 = Chorus (4 sources, needs the tech).
+## 0 = nothing, 1 = two or more wires in, 2 = four wires in (needs the tech).
 func combo_tier(n: Dictionary) -> int:
 	var f := feeders(n)
 	if f >= 4 and techs.has("chorus"):
@@ -468,13 +485,55 @@ func combo_tier(n: Dictionary) -> int:
 	return 1 if f >= 2 else 0
 
 
+## Length of a wire as it is drawn: straight, one 45 degree run, straight.
+static func trace_len(a: Vector2, b: Vector2) -> float:
+	var d := (b - a - Vector2(STUB * 2.0, 0)).abs()
+	return STUB * 2.0 + maxf(d.x, d.y) + minf(d.x, d.y) * (sqrt(2.0) - 1.0)
+
+
+func wire_len(l: Dictionary) -> float:
+	return trace_len(out_port(_by_id[l.a]), in_port(_by_id[l.b]))
+
+
+## How far apart the longest and shortest wires into a machine are. -1 with fewer than two.
+func spread(n: Dictionary) -> float:
+	var lo := INF
+	var hi := -INF
+	var c := 0
+	for l in links:
+		if l.b == n.id:
+			var d := wire_len(l)
+			lo = minf(lo, d)
+			hi = maxf(hi, d)
+			c += 1
+	return hi - lo if c >= 2 else -1.0
+
+
+## Wires of matching length deliver together, the way traces are matched on a circuit board.
+func in_step(n: Dictionary) -> bool:
+	if matched:
+		return feeders(n) >= 2
+	var s := spread(n)
+	return s >= 0.0 and s <= STEP_GAP
+
+
 func combo(n: Dictionary) -> float:
 	var t := combo_tier(n)
 	if t == 0:
 		return 1.0
 	if n.kind == "forge":
-		return (2.5 if t == 2 else 1.5) + (0.5 if using("prism") else 0.0)
-	return 3.0 if t == 2 else 2.0
+		return (2.5 if t == 2 else 1.5) + (0.5 if in_step(n) else 0.0) + (0.5 if using("prism") else 0.0)
+	return (3.0 if t == 2 else 2.0) + (1.0 if in_step(n) else 0.0)
+
+
+## "", "pair", "in step", "four", "four in step".
+func combo_name(n: Dictionary) -> String:
+	var t := combo_tier(n)
+	if t == 0:
+		return ""
+	if in_step(n):
+		return "four in step" if t == 2 else "in step"
+	return "four" if t == 2 else "pair"
 
 
 func chip_value(uplink: Dictionary) -> float:
@@ -502,8 +561,7 @@ func _emit(n: Dictionary) -> bool:
 		var b = node_by_id(l.b)
 		if b.buf + _in_flight(b.id) < BUF_CAP:
 			n.rr = (n.rr + i + 1) % mine.size()
-			var length: float = out_port(n).distance_to(in_port(b)) * 1.15 + 40.0
-			packets.append({"link": l.id, "to": b.id, "t": 0.0, "len": length, "item": KINDS[n.kind].out})
+			packets.append({"link": l.id, "to": b.id, "t": 0.0, "len": wire_len(l), "item": KINDS[n.kind].out})
 			return true
 	return false
 
@@ -523,6 +581,7 @@ func step(dt: float) -> void:
 						n.prog = 1.0
 						break
 					n.prog -= 1.0
+					n.made += 1.0
 					_work(sk, 1.0)
 			"forge":
 				if n.buf >= FORGE_NEED:
@@ -533,6 +592,7 @@ func step(dt: float) -> void:
 						break
 					n.prog -= 1.0
 					n.buf -= FORGE_NEED
+					n.made += 1.0
 					_work(sk, 1.0)
 			"uplink":
 				if n.buf > 0:
@@ -540,6 +600,7 @@ func step(dt: float) -> void:
 				while n.prog >= 1.0 and n.buf > 0:
 					n.prog -= 1.0
 					n.buf -= 1
+					n.made += 1.0
 					var v := chip_value(n)
 					credits += v
 					events.append({"k": "credit", "id": n.id, "v": v})
@@ -660,6 +721,7 @@ func advance(seconds: float, longest := 300.0) -> void:
 			made[k] = 0.0
 		for n in nodes:
 			made[KINDS[n.kind].skill] += f[n.id]
+			n.made += f[n.id] * dt
 		for k in SKILLS:
 			if made[k] > 0.0:
 				_work(k, made[k] * dt)
@@ -687,7 +749,7 @@ func offline(seconds: float) -> Dictionary:
 func to_dict() -> Dictionary:
 	var ns := []
 	for n in nodes:
-		ns.append({"id": n.id, "kind": n.kind, "x": n.pos.x, "y": n.pos.y, "buf": n.buf, "prog": n.prog})
+		ns.append({"id": n.id, "kind": n.kind, "x": n.pos.x, "y": n.pos.y, "buf": n.buf, "prog": n.prog, "name": n.name, "made": n.made})
 	return {"v": 1, "nodes": ns, "links": links.duplicate(true), "xp": xp.duplicate(), "cells": cells.duplicate(),
 		"techs": techs.keys(), "relics": relics.keys(), "slotted": slotted.duplicate(), "credits": credits,
 		"played": played, "bought": bought.duplicate(), "cells_bought": cells_bought, "next_id": _next_id}
@@ -698,7 +760,8 @@ func to_dict() -> Dictionary:
 func from_dict(d: Dictionary) -> void:
 	for n in d.get("nodes", []):
 		if KINDS.has(n.kind):
-			var m := {"id": int(n.id), "kind": n.kind, "pos": Vector2(n.x, n.y), "buf": int(n.buf), "prog": float(n.prog), "rr": 0}
+			var m := {"id": int(n.id), "kind": n.kind, "pos": Vector2(n.x, n.y), "buf": int(n.buf), "prog": float(n.prog), "rr": 0, "name": "", "made": float(n.get("made", 0.0))}
+			m.name = str(n.get("name", _new_name()))  # saves from 1.0 have no names
 			nodes.append(m)
 			_by_id[m.id] = m
 	for l in d.get("links", []):

@@ -6,15 +6,16 @@ extends Node2D
 
 const Lab = preload("res://scripts/lab.gd")
 const Save = preload("res://scripts/save.gd")
+const Look = preload("res://scripts/look.gd")
 const Panels = preload("res://scripts/panels.gd")
 
-const BAR_H := 140.0
-const STRIP_H := 92.0
+const BAR_H := 98.0
+const STRIP_H := 148.0
 const TRAY_H := 230.0
 const ZOOM_MIN := 0.3
 const ZOOM_MAX := 1.4
 const AUTOSAVE := 10.0
-const NAV := [["power", "Power"], ["tech", "Tech"], ["relics", "Relics"], ["menu", "Menu"]]
+const NAV := [["power", "Power"], ["tech", "Tech"], ["relics", "Finds"], ["menu", "Menu"]]
 const NS := Lab.NODE_SIZE
 const PORT_R := 14.0
 const PORT_HIT := 48.0
@@ -22,17 +23,12 @@ const WIRE_HIT := 26.0
 const GRID := 20.0
 const TAP_MOVE := 14.0
 
-const BG := Color("#0b0e13")
-const BAR := Color("#0d1118")
-const PANEL := Color("#141a24")
-const DOT := Color("#18202c")
-const TEXT := Color("#d9e2ee")
-const DIM := Color("#7d8a9c")
-const GOLD := Color("#e8c26a")
-const BAD := Color("#ff6b6b")
-const ITEM_COL := {"data": Color("#4fd8ff"), "chip": Color("#ffa94d")}
-const KIND_COL := {"vein": Color("#4fd8ff"), "forge": Color("#ffa94d"), "uplink": Color("#e8c26a")}
-const COMBO := ["", "RESONANCE", "CHORUS"]
+const TEXT := Look.TEXT
+const DIM := Look.DIM
+const GOLD := Look.GOLD
+const BAD := Look.BAD
+const ITEM_COL := {"data": Color("#79c7ba"), "chip": Color("#d98aa6")}
+const KIND_COL := {"vein": Color("#79c7ba"), "forge": Color("#d98aa6"), "uplink": Color("#e0cb8f")}
 const KIND_ORDER := ["vein", "forge", "uplink"]
 
 ## 8x8 pixel icons, drawn at 4x.
@@ -40,10 +36,10 @@ const ICONS := {
 	"vein": ["...##...", "..#..#..", ".#.##.#.", "#.####.#", "#.#..#.#", ".#.##.#.", "..#..#..", "...##..."],
 	"forge": [".#.#.#..", "#######.", "#.....#.", "#.###.##", "#.###.#.", "#.....##", "#######.", ".#.#.#.."],
 	"uplink": ["#......#", ".#.##.#.", "..#..#..", "...##...", "...##...", "...##...", "..####..", ".######."],
-	"antenna": ["#..#..#.", ".#.#.#..", "..###...", "...#....", "...#....", "...#....", "..###...", ".#####.."],
-	"prism": ["...##...", "..#.##..", "..#.##..", ".#..###.", ".#..###.", "#...####", "#...####", "########"],
-	"ember": ["...#....", "..##.#..", ".####.#.", ".##.###.", "###..##.", "##....##", ".##..##.", "..####.."],
-	"fuse": ["..####..", ".#....#.", "#..#...#", "#.##...#", "#..##..#", "#...#..#", ".#....#.", "..####.."],
+	"antenna": ["..####..", ".#....#.", "#..##..#", "..#..#..", "........", "...##...", "..####..", "...##..."],
+	"prism": [".##..##.", ".##..##.", "........", "###..###", "###..###", "...##...", "..####..", "..####.."],
+	"ember": ["##......", "##......", "..#.....", "...###..", "......#.", "..####..", ".######.", ".#.##.#."],
+	"fuse": ["..####..", ".#....#.", "########", "#.##...#", "#.##.#.#", "#......#", "########", ".##..##."],
 	"unknown": ["..####..", ".##..##.", ".....##.", "....##..", "...##...", "........", "...##...", "...##..."],
 }
 
@@ -81,29 +77,28 @@ var toast_col := TEXT
 var pops: Array = []    # {pos, t, s}
 var flash := {}         # node id -> seconds of red flash left
 var boxes := {}
+var was_in_step := {}   # machines already in step when the current drag began
 
 
 func _ready() -> void:
 	font = ThemeDB.fallback_font
-	for k in KIND_COL:
-		boxes[k] = _box(PANEL, KIND_COL[k].darkened(0.35), 2)
-	boxes["bad"] = _box(PANEL, BAD, 3)
-	boxes["btn"] = _box(Color("#151b25"), Color("#2a3546"), 2)
-	boxes["btn_off"] = _box(Color("#10141b"), Color("#1d2531"), 2)
-	boxes["toast"] = _box(Color("#000000cc"), Color("#2a3546"), 1)
-	boxes["badge"] = _box(Color("#2a2110"), GOLD, 1)
-	boxes["sheet"] = _box(Color("#10151d"), Color("#2a3546"), 2)
+	boxes["sheet"] = _box(Look.SLAB)
+	boxes["btn"] = _box(Look.WELL)
+	boxes["btn_off"] = _box(Color("#271f11"))
+	boxes["toast"] = _box(Look.WELL)
+	boxes["badge"] = _box(GOLD)
 	get_tree().quit_on_go_back = false
 	_layout()
+	for arg in OS.get_cmdline_user_args():
+		if arg.begins_with("--saves="):  # the PC samples keep their own save
+			save_dir = "user://%s/" % arg.trim_prefix("--saves=")
+			DirAccess.make_dir_recursive_absolute(save_dir)
 	load_game()
 
-func _box(bg: Color, border: Color, w: int) -> StyleBoxFlat:
+
+func _box(bg: Color) -> StyleBoxFlat:
 	var b := StyleBoxFlat.new()
 	b.bg_color = bg
-	b.border_color = border
-	b.set_border_width_all(w)
-	b.set_corner_radius_all(14)
-	b.anti_aliasing = true
 	return b
 
 
@@ -141,7 +136,7 @@ func save_game() -> void:
 	if testing or not is_node_ready():
 		return
 	if not Save.write(save_path(), lab, now()):
-		say("Couldn't save the game. Is the storage full?", BAD, 5.0)
+		say("The lab couldn't be saved. Is the phone full?", BAD, 5.0)
 
 
 func load_game() -> void:
@@ -149,7 +144,7 @@ func load_game() -> void:
 	var d: Dictionary = Save.read(save_path())
 	if d.is_empty():
 		lab.start()
-		say("Drag from a glowing port onto another machine.", TEXT, 6.0)
+		say("Drag from a coloured port onto another machine.", TEXT, 6.0)
 		return
 	lab.from_dict(d.lab)
 	_catch_up(now() - float(d.get("saved_at", now())))
@@ -264,14 +259,14 @@ func _process(delta: float) -> void:
 				pops.append({"pos": n.pos + Vector2(NS.x * 0.5, 0), "t": 0.0, "s": "+" + fmt(e.v)})
 		elif e.k == "level":
 			glow[e.skill] = 1.6
-			var t := "%s level %d!" % [Lab.SKILLS[e.skill].name, e.lv]
+			var t := "%s is level %d." % [Lab.SKILLS[e.skill].name, e.lv]
 			if e.power > 0:
-				t += " You earned a power cell: open Power to place it."
+				t += " That brings a power cell."
 			if e.slot:
 				t += " A second relic slot is open."
 			say(t, GOLD, 4.0 if e.power > 0 or e.slot else 2.2)
 		elif e.k == "relic":
-			say("Relic found: %s! Slot it from the Relics panel." % Lab.RELICS[e.id].name, GOLD, 8.0)
+			say("Something turned up: %s. It is in Finds." % Lab.RELICS[e.id].name, GOLD, 8.0)
 			save_game()
 	lab.events.clear()
 	for i in range(pops.size() - 1, -1, -1):
@@ -405,6 +400,10 @@ func _press(idx: int, p: Vector2) -> void:
 		mode = "node"
 		held = n
 		grab_off = n.pos - wp
+		was_in_step.clear()
+		for q in lab.nodes:
+			if lab.in_step(q):
+				was_in_step[q.id] = true
 		lab.nodes.erase(n)
 		lab.nodes.append(n)  # bring to front
 		return
@@ -430,7 +429,7 @@ func _release(p: Vector2) -> void:
 	var wp := world(p)
 	match mode:
 		"strip":
-			if not moved and p.y >= inset_top + BAR_H - 10:
+			if not moved and p.y >= inset_top + BAR_H:
 				panels.show("power")
 		"panel":
 			if not moved:
@@ -456,25 +455,24 @@ func _release(p: Vector2) -> void:
 					say(err, BAD)
 					flash[t.id] = 0.6
 				else:
-					var before: int = lab.combo_tier(t)
+					var before: float = lab.combo(t)
 					lab.link(held, t)
-					var tier: int = lab.combo_tier(t)
-					if tier > before:
-						var what := "This forge runs %sx." if t.kind == "forge" else "Chips here pay %sx."
-						say("%s! %s" % [COMBO[tier].capitalize(), what % mult(lab.combo(t))], GOLD, 3.0)
+					if lab.combo(t) > before:
+						say(combo_line(t), GOLD, 4.0)
 					else:
-						say("Wired: %s → %s" % [Lab.KINDS[held.kind].name, Lab.KINDS[t.kind].name], ITEM_COL[Lab.KINDS[held.kind].out], 1.6)
+						say("%s now feeds %s." % [held.name, t.name], ITEM_COL[Lab.KINDS[held.kind].out], 1.6)
 			elif not moved:
 				say("Drag from the port onto another machine.", DIM)
 		"node":
 			if not moved:
-				say(Lab.KINDS[held.kind].info, TEXT, 4.0)
+				say(about(held), TEXT, 5.0)
 			elif p.y >= vs.y - tray:
-				var nm: String = Lab.KINDS[held.kind].name
+				var nm: String = held.name
 				var r: float = lab.scrap(held)
 				say("Scrapped %s (+%s)." % [nm, fmt(r)], GOLD)
 			else:
 				held.pos = held.pos.snapped(Vector2(GRID, GRID))
+				_say_if_matched()
 		"pan":
 			if not moved:
 				var id = wire_at(wp)
@@ -484,6 +482,27 @@ func _release(p: Vector2) -> void:
 	mode = ""
 	held = null
 	touch_idx = -1
+
+
+## After a move: say so when the machine, or one it feeds, has just come into step.
+func _say_if_matched() -> void:
+	for n in lab.nodes:
+		if lab.in_step(n) and not was_in_step.has(n.id):
+			say(combo_line(n), GOLD, 4.0)
+			return
+
+
+func combo_line(n: Dictionary) -> String:
+	var m := mult(lab.combo(n))
+	var gain := "runs %sx" % m if n.kind == "forge" else "pays %sx" % m
+	if lab.in_step(n):
+		return "In step: everything reaches %s at once. It %s." % [n.name, gain]
+	return "%s %s. Match its wire lengths for more: they are %d apart." % [n.name, gain, roundi(lab.spread(n))]
+
+
+func about(n: Dictionary) -> String:
+	var did: String = {"vein": "data dug", "forge": "chips pressed", "uplink": "chips sold"}[n.kind]
+	return "%s, %s. %s %s so far. %s" % [n.name, Lab.a_name(n.kind).to_lower(), fmt(n.made), did, Lab.KINDS[n.kind].info]
 
 
 func _buy(kind: String) -> void:
@@ -496,9 +515,9 @@ func _buy(kind: String) -> void:
 	var sk: String = Lab.KINDS[kind].skill
 	var pw := lab.power_speed(sk)
 	if pw < 1.0:
-		say("Built %s, but power is short: %s runs at %d%%." % [Lab.a_name(kind), Lab.SKILLS[sk].name, roundi(pw * 100)], BAD, 4.0)
+		say("%s is in, but power is short: %s runs at %d%%." % [n.name, Lab.SKILLS[sk].name, roundi(pw * 100)], BAD, 4.0)
 	else:
-		say("Built %s. Tap it to see what it does." % Lab.a_name(kind), KIND_COL[kind], 2.4)
+		say("%s, %s, is ready to wire." % [n.name, Lab.a_name(kind).to_lower()], KIND_COL[kind], 2.4)
 
 
 ## The open spot nearest the middle of the screen.
@@ -578,72 +597,50 @@ func nav_rect(i: int) -> Rect2:
 
 # ---------------- wires ----------------
 
-static func bez(p0: Vector2, p3: Vector2, t: float) -> Vector2:
-	var d: float = max(90.0, absf(p3.x - p0.x) * 0.5)
-	var p1 := p0 + Vector2(d, 0)
-	var p2 := p3 - Vector2(d, 0)
-	var u := 1.0 - t
-	return u * u * u * p0 + 3 * u * u * t * p1 + 3 * u * t * t * p2 + t * t * t * p3
-
-
-static func curve(p0: Vector2, p3: Vector2, n := 28) -> PackedVector2Array:
-	var pts := PackedVector2Array()
-	for i in n + 1:
-		pts.append(bez(p0, p3, float(i) / n))
-	return pts
-
-
 func wire_points(l: Dictionary) -> PackedVector2Array:
-	return curve(lab.out_port(lab.node_by_id(l.a)), lab.in_port(lab.node_by_id(l.b)))
+	return Look.trace(lab.out_port(lab.node_by_id(l.a)), lab.in_port(lab.node_by_id(l.b)), Lab.STUB)
 
 
 # ---------------- drawing ----------------
 
 func _draw() -> void:
-	draw_rect(Rect2(Vector2.ZERO, vs), BG)
-	var gap := 40.0 * zoom * (1.0 if zoom > 0.6 else 2.0)
-	var o := Vector2(fposmod(-cam.x * zoom, gap), fposmod(-cam.y * zoom, gap))
-	for x in range(0, int(vs.x / gap) + 1):
-		for y in range(0, int(vs.y / gap) + 1):
-			draw_rect(Rect2(o + Vector2(x, y) * gap, Vector2(2, 2)), DOT)
+	draw_rect(Rect2(Vector2.ZERO, vs), Look.ROOM)
+	_floor()
 
 	# the board itself is drawn in world space
 	draw_set_transform(-cam * zoom, 0.0, Vector2(zoom, zoom))
-	var by_id := {}
+	var paths := {}
+	var cols := {}
+	var synced := {}
+	for n in lab.nodes:
+		if lab.in_step(n):
+			synced[n.id] = true
 	for l in lab.links:
-		by_id[l.id] = l
 		var a = lab.node_by_id(l.a)
-		var col: Color = ITEM_COL[Lab.KINDS[a.kind].out]
-		_wire(lab.out_port(a), lab.in_port(lab.node_by_id(l.b)), col, 1.0)
+		cols[l.id] = ITEM_COL[Lab.KINDS[a.kind].out]
+		paths[l.id] = wire_points(l)
+		draw_polyline(paths[l.id], Look.INK, 11.0, true)
+	for l in lab.links:
+		# wires in step are lit end to end; the rest only carry a thin thread
+		var lit: bool = synced.has(l.b)
+		draw_polyline(paths[l.id], cols[l.id] if lit else cols[l.id].darkened(0.22), 5.0 if lit else 3.5, true)
 	for p in lab.packets:
-		var l: Dictionary = by_id[p.link]
-		var at := bez(lab.out_port(lab.node_by_id(l.a)), lab.in_port(lab.node_by_id(l.b)), p.t)
-		var col: Color = ITEM_COL[p.item]
-		draw_circle(at, 14, Color(col, 0.18))
-		draw_circle(at, 8, Color(col, 0.6))
-		draw_circle(at, 4, col.lightened(0.7))
+		if paths.has(p.link):
+			var at := Look.along(paths[p.link], p.t)
+			draw_circle(at, 10, Look.INK)
+			draw_circle(at, 7, cols[p.link].lightened(0.45))
 
 	if mode == "wire" and held:
-		var from: Vector2 = lab.out_port(held)
-		var col: Color = ITEM_COL[Lab.KINDS[held.kind].out]
-		var t = node_at(world(finger))
-		if t == null:
-			t = in_port_at(world(finger))
-		var to := world(finger)
-		if t and t.id != held.id:
-			if lab.can_link(held, t) != "":
-				col = BAD
-			else:
-				to = lab.in_port(t)
-		_wire(from, to, col, 0.75)
-		draw_circle(to, 9, Color(col, 0.6))
+		_loose_wire()
 
 	for n in lab.nodes:
 		_node(n)
+	if held and (mode == "wire" or (mode == "node" and moved)):
+		_lengths()
 
 	for p in pops:
 		var a: float = 1.0 - p.t
-		draw_string(font, p.pos + Vector2(-30, -10 - p.t * 46), p.s, HORIZONTAL_ALIGNMENT_CENTER, 60, 26, Color(GOLD, a))
+		Look.big(self, p.pos + Vector2(-60, -34 - p.t * 46), p.s, 26, Color(GOLD, a), 1, 120)
 
 	draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE)
 	_fit_button()
@@ -651,81 +648,154 @@ func _draw() -> void:
 	_tray()
 	panels.draw()
 	if toast_t > 0 and toast != "":
-		var a := clampf(toast_t / 0.4, 0, 1)
-		var w := vs.x - 60
-		var lines := wrap_text(toast, 22, w - 40)
-		var h := 22 + lines.size() * 30
-		var y: float = panels.rect().end.y + 14 if panels.open != "" else top + 18.0
-		var r := Rect2(30, minf(y, vs.y - tray - h - 12), w, h)
-		var b: StyleBoxFlat = boxes.toast
-		draw_style_box(b, r)
-		for i in lines.size():
-			draw_string(font, r.position + Vector2(20, 38 + i * 30), lines[i], HORIZONTAL_ALIGNMENT_LEFT, w - 40, 22, Color(toast_col, a))
+		_toast()
 
 
-func _wire(a: Vector2, b: Vector2, col: Color, alpha: float) -> void:
-	var pts := curve(a, b)
-	draw_polyline(pts, Color(col, 0.10 * alpha), 16, true)
-	draw_polyline(pts, Color(col, 0.22 * alpha), 8, true)
-	draw_polyline(pts, Color(col.lightened(0.25), 0.95 * alpha), 3, true)
+## Clean rooms have perforated floor tiles so the air can be pulled down through them.
+func _floor() -> void:
+	var tile := 160.0 * zoom
+	var o := Vector2(fposmod(-cam.x * zoom, tile), fposmod(-cam.y * zoom, tile)) - Vector2(tile, tile)
+	var nx := int(vs.x / tile) + 2
+	var ny := int(vs.y / tile) + 2
+	for x in nx + 1:
+		draw_line(Vector2(o.x + x * tile, top), Vector2(o.x + x * tile, vs.y), Look.JOINT, 2.0)
+	for y in ny + 1:
+		draw_line(Vector2(0, o.y + y * tile), Vector2(vs.x, o.y + y * tile), Look.JOINT, 2.0)
+	if zoom < 0.6:
+		return
+	var s := 5.0 * zoom
+	for x in nx:
+		for y in ny:
+			var at := o + Vector2(x, y) * tile
+			for i in 4:
+				for j in 4:
+					draw_rect(Rect2(at + Vector2(i + 0.5, j + 0.5) * tile * 0.25 - Vector2(s, s) * 0.5, Vector2(s, s)), Look.JOINT)
+
+
+func _loose_wire() -> void:
+	var from: Vector2 = lab.out_port(held)
+	var col: Color = ITEM_COL[Lab.KINDS[held.kind].out]
+	var t = node_at(world(finger))
+	if t == null:
+		t = in_port_at(world(finger))
+	var to := world(finger)
+	if t and t.id != held.id:
+		if lab.can_link(held, t) != "":
+			col = BAD
+		else:
+			to = lab.in_port(t)
+	var pts := Look.trace(from, to, Lab.STUB)
+	draw_polyline(pts, Look.INK, 11.0, true)
+	draw_polyline(pts, col, 4.5, true)
+	draw_circle(to, 12, Look.INK)
+	draw_circle(to, 7, col)
+
+
+## While you move or wire a machine, the wires that matter show how long they are.
+func _lengths() -> void:
+	var ends := {}
+	if mode == "node":
+		ends[held.id] = true
+		for l in lab.links:
+			if l.a == held.id:
+				ends[l.b] = true
+	else:
+		var t = node_at(world(finger))
+		if t == null:
+			t = in_port_at(world(finger))
+		if t and t.id != held.id and lab.can_link(held, t) == "":
+			ends[t.id] = true
+			_plate(Look.along(Look.trace(lab.out_port(held), lab.in_port(t), Lab.STUB), 0.5), str(roundi(Lab.trace_len(lab.out_port(held), lab.in_port(t)))), false)
+	for l in lab.links:
+		if ends.has(l.b):
+			_plate(Look.along(wire_points(l), 0.5), str(roundi(lab.wire_len(l))), lab.in_step(lab.node_by_id(l.b)))
+
+
+func _plate(at: Vector2, t: String, good: bool) -> void:
+	var k := clampf(1.0 / zoom, 1.0, 2.0)
+	var h := 20.0 * k
+	var w := Look.big_width(t, h) + 18.0 * k
+	draw_rect(Rect2(at - Vector2(w, h + 14 * k) * 0.5, Vector2(w, h + 14 * k)), GOLD if good else Look.SLAB)
+	Look.big(self, at - Vector2(w * 0.5, h * 0.5), t, h, Look.INK if good else TEXT, 1, w)
 
 
 func _node(n: Dictionary) -> void:
 	var r := Rect2(n.pos, NS)
 	var k: String = n.kind
+	var sk: String = Lab.KINDS[k].skill
 	var col: Color = KIND_COL[k]
 	var lifted: bool = held != null and held.id == n.id and mode == "node" and moved
-	if lifted:
-		r.position += Vector2(0, -4)
-	draw_rect(Rect2(r.position + Vector2(4, 8), r.size), Color(0, 0, 0, 0.35))
-	draw_style_box(boxes.bad if flash.has(n.id) else boxes[k], r)
-	icon(k, r.position + Vector2(18, 18), 4, col)
-	draw_string(font, r.position + Vector2(62, 46), Lab.KINDS[k].name, HORIZONTAL_ALIGNMENT_LEFT, NS.x - 72, 27, TEXT)
+	draw_colored_polygon(Look.body(k, Rect2(r.position + (Vector2(14, 18) if lifted else Vector2(7, 9)), NS)), Look.SHADE)
+	var shape := Look.body(k, r)
+	draw_colored_polygon(shape, Look.SLAB)
+	if flash.has(n.id):
+		shape.append(shape[0])
+		draw_polyline(shape, BAD, 5, true)
 
-	var status := ""
-	var fill := 0.0
-	match k:
-		"vein":
-			status = "%s data / s" % fmt(lab.speed("mining"), true) if _has_out(n) else "idle - wire me out"
-			fill = n.prog
-		"forge":
-			status = "data %d/%d · %d%%" % [n.buf, Lab.BUF_CAP, roundi(lab.speed("forging") * lab.combo(n) * 100)]
-			fill = n.prog
-		"uplink":
-			status = "chips %d/%d · %d%%" % [n.buf, Lab.BUF_CAP, roundi(lab.speed("uploading") * 100)]
-			fill = n.prog
-	var dead := lab.power_speed(Lab.KINDS[k].skill) <= 0.0
-	if dead:
-		status = "no power"
-	draw_string(font, r.position + Vector2(18, 94), status, HORIZONTAL_ALIGNMENT_LEFT, NS.x - 34, 22, BAD if dead else DIM)
-	var bar := Rect2(r.position + Vector2(16, r.size.y - 16), Vector2(r.size.x - 32, 4))
-	draw_rect(bar, Color("#0a0d12"))
-	draw_rect(Rect2(bar.position, Vector2(bar.size.x * clampf(fill, 0, 1), bar.size.y)), col)
+	var power: float = lab.power_speed(sk)
+	var film := Look.film(lab.level(sk) + lab.level_progress(sk))
+	if power <= 0.0:
+		film = film.lerp(Look.INK, 0.6)
+	var c := r.position + Vector2(64, 68)
+	Look.wafer(self, c, 34, film, n.prog, col, Look.WELL)
+	icon(k, c - Vector2(16, 16), 4, Look.on(film))
 
+	var x := r.position.x + 116
 	var tier: int = lab.combo_tier(n)
-	if tier > 0:
-		var txt := "%s x%s" % [COMBO[tier], mult(lab.combo(n))]
-		var br := Rect2(r.position + Vector2(r.size.x - 196, -18), Vector2(188, 30))
-		var b: StyleBoxFlat = boxes.badge
-		b.shadow_color = Color(GOLD, 0.25 + 0.2 * sin(clock * 4.0))
-		b.shadow_size = 6
-		draw_style_box(b, br)
-		draw_string(font, br.position + Vector2(0, 21), txt, HORIZONTAL_ALIGNMENT_CENTER, br.size.x, 16, GOLD)
+	if zoom < 0.5:
+		Look.big(self, Vector2(x, r.position.y + 46), n.name, 40, TEXT, 0, 112)
+	else:
+		Look.big(self, Vector2(x, r.position.y + 32), n.name, 24, TEXT, 0, 112)
+		var speed: float = lab.speed(sk)
+		var line := ""
+		match k:
+			"vein":
+				line = "%s data/s" % fmt(speed, true) if _has_out(n) else "wire me up"
+			"forge":
+				line = "runs %d%%" % roundi(speed * lab.combo(n) * 100)
+			"uplink":
+				line = "%s a chip" % fmt(lab.chip_value(n))
+		if power <= 0.0:
+			line = "no power"
+		text(Vector2(x, r.position.y + 80), line, 20, BAD if power <= 0.0 else DIM)
+		if k == "vein":
+			text(Vector2(x, r.position.y + 104), "%s dug" % fmt(n.made), 18, DIM)
+		else:
+			# what is waiting inside, one block each
+			for i in Lab.BUF_CAP:
+				draw_rect(Rect2(x + i * 9, r.position.y + 92, 6, 12), ITEM_COL[Lab.KINDS[k].in] if i < n.buf else Look.WELL)
+
+	if tier > 0 and zoom < 0.5:
+		# too small to read: a gold edge means in step
+		if lab.in_step(n):
+			draw_rect(Rect2(r.position + Vector2(24, -16), Vector2(NS.x - 48, 16)), GOLD)
+	elif tier > 0:
+		var good: bool = lab.in_step(n)
+		var t := "%s x%s" % [lab.combo_name(n), mult(lab.combo(n))]
+		if not good:
+			t += "  %d off" % roundi(lab.spread(n))
+		var w := Look.big_width(t, 17) + 22
+		var br := Rect2(r.position.x + 24, r.position.y - 20, w, 33)
+		draw_rect(br, Look.SLAB)
+		draw_rect(br.grow(-3), GOLD if good else Look.SLAB)
+		Look.big(self, br.position + Vector2(11, 8), t, 17, Look.INK if good else GOLD)
 
 	var ki: String = Lab.KINDS[k].in
 	var ko: String = Lab.KINDS[k].out
 	if ki != "":
-		var p := r.position + Vector2(0, NS.y * 0.5)
-		draw_circle(p, PORT_R + 2, BG)
-		draw_arc(p, PORT_R, 0, TAU, 24, ITEM_COL[ki], 3, true)
-		text(p + Vector2(-56, 38), "%d/%d" % [lab.feeders(n), Lab.IN_MAX], 16, DIM, 2, 48)
+		var p: Vector2 = lab.in_port(n)
+		draw_circle(p, PORT_R + 4, Look.INK)
+		draw_circle(p, PORT_R - 1, ITEM_COL[ki])
+		draw_circle(p, PORT_R - 6, Look.INK)
+		if mode == "wire":
+			text(p + Vector2(-58, 40), "%d/%d" % [lab.feeders(n), Lab.IN_MAX], 17, DIM, 2, 50)
 	if ko != "":
-		var p := r.position + Vector2(NS.x, NS.y * 0.5)
-		var pulse := 0.0 if _has_out(n) else 0.5 + 0.5 * sin(clock * 5.0)
-		draw_circle(p, PORT_R + 8 + pulse * 6, Color(ITEM_COL[ko], 0.12 + pulse * 0.15))
-		draw_circle(p, PORT_R, ITEM_COL[ko])
-		draw_circle(p, PORT_R - 6, ITEM_COL[ko].lightened(0.6))
-		text(p + Vector2(8, 38), "%d/%d" % [lab.outs(n), lab.out_max()], 16, DIM)
+		var p: Vector2 = lab.out_port(n)
+		var wait := 0.0 if _has_out(n) else 0.5 + 0.5 * sin(clock * 5.0)
+		draw_circle(p, PORT_R + 4 + wait * 8, Look.INK)
+		draw_circle(p, PORT_R - 1 + wait * 5, ITEM_COL[ko])
+		if mode == "wire":
+			text(p + Vector2(10, 40), "%d/%d" % [lab.outs(n), lab.out_max()], 17, DIM)
 
 
 func _has_out(n: Dictionary) -> bool:
@@ -747,97 +817,114 @@ func version() -> String:
 	return str(ProjectSettings.get_setting("application/config/version", ""))
 
 
-## align: 0 left, 1 centre, 2 right (the last two need a width).
+## Small print. align: 0 left, 1 centre, 2 right (the last two need a width).
 func text(at: Vector2, t: String, size: int, col: Color, align := 0, width := -1.0) -> void:
 	draw_string(font, at, t, [HORIZONTAL_ALIGNMENT_LEFT, HORIZONTAL_ALIGNMENT_CENTER, HORIZONTAL_ALIGNMENT_RIGHT][align], width, size, col)
 
 
+func big(at: Vector2, t: String, h: float, col: Color, align := 0, width := 0.0) -> void:
+	Look.big(self, at, t, h, col, align, width)
+
+
 func _fit_button() -> void:
 	var r := fit_button()
-	draw_style_box(boxes.btn, r)
+	draw_rect(r, Look.SLAB)
 	var c := r.get_center()
 	for sx in [-1, 1]:
 		for sy in [-1, 1]:
-			var at := c + Vector2(sx, sy) * 15
-			draw_line(at, at - Vector2(sx * 10, 0), DIM, 3)
-			draw_line(at, at - Vector2(0, sy * 10), DIM, 3)
+			var at := c + Vector2(sx, sy) * 16
+			draw_line(at, at - Vector2(sx * 11, 0), TEXT, 4)
+			draw_line(at, at - Vector2(0, sy * 11), TEXT, 4)
 
 
 func _top_bar() -> void:
 	var y := inset_top
-	draw_rect(Rect2(0, 0, vs.x, top), BAR)
-	draw_line(Vector2(0, top), Vector2(vs.x, top), Color(BAD if testing else GOLD, 0.35), 2)
-	text(Vector2(26, y + 40), "IDLE LAB", 20, Color(GOLD, 0.8))
+	draw_rect(Rect2(0, 0, vs.x, top), Look.ROOM)
+	draw_rect(Rect2(0, top - 6, vs.x, 6), BAD if testing else Look.JOINT)
+	var rate := "+%s/s" % fmt(lab.rate, true)
+	var rw := Look.big_width(rate, 30)
+	big(Vector2(26, y + 20), fmt(lab.credits), 66, TEXT, 0, vs.x - 52 - rw - 30)
+	big(Vector2(26, y + 56), rate, 30, GOLD, 2, vs.x - 52)
 	if testing:
-		text(Vector2(26, y + 40), "TEST %dx · %s" % [speed_up, dur(lab.played)], 20, BAD, 2, vs.x - 52)
-	var d := Vector2(42, y + 94)
-	draw_colored_polygon(PackedVector2Array([d + Vector2(0, -14), d + Vector2(12, 0), d + Vector2(0, 14), d + Vector2(-12, 0)]), GOLD)
-	text(Vector2(66, y + 112), fmt(lab.credits), 54, TEXT)
-	text(Vector2(26, y + 110), "+%s / s" % fmt(lab.rate, true), 28, GOLD, 2, vs.x - 52)
+		text(Vector2(26, y + 42), "TEST %dx · %s" % [speed_up, dur(lab.played)], 20, BAD, 2, vs.x - 52)
 
-	# skill strip: one tile per skill plus the power tile; narrow enough to hold 8 skills
+	# one wafer per skill: the film colour is the level, the ring is the way to the next
 	var n := Lab.SKILLS.size()
-	var pw := 118.0
-	var w := (vs.x - 24 - pw - 8.0 * n) / n
-	var wide := w > 130.0
+	var w := (vs.x - 40.0) / n
+	var r := minf(38.0, w * 0.5 - 10.0)
 	var i := 0
 	for k in Lab.SKILLS:
 		var kind: String = Lab.SKILLS[k].kind
-		var r := Rect2(12 + i * (w + 8), y + BAR_H - 8, w, STRIP_H - 4)
-		draw_style_box(boxes.btn, r)
+		var c := Vector2(20 + i * w + r + 14, y + 152)
+		var f: float = lab.level_progress(k)
+		var film := Look.film(lab.level(k) + f)
 		if glow.has(k):
-			draw_rect(r.grow(-3), Color(GOLD, 0.30 * glow[k] / 1.6))
-		icon(kind, r.position + Vector2(12, 14), 4, KIND_COL[kind])
-		var lv := str(lab.level(k))
-		if wide:
-			draw_string(font, r.position + Vector2(54, 30), Lab.SKILLS[k].name, HORIZONTAL_ALIGNMENT_LEFT, w - 58, 18, DIM)
-			draw_string(font, r.position + Vector2(54, 58), "Lv " + lv, HORIZONTAL_ALIGNMENT_LEFT, w - 58, 24, TEXT)
-		else:
-			draw_string(font, r.position + Vector2(0, 68), lv, HORIZONTAL_ALIGNMENT_CENTER, w, 20, TEXT)
-		bar(Rect2(r.position + Vector2(12, r.size.y - 14), Vector2(w - 24, 5)), lab.level_progress(k), KIND_COL[kind])
+			draw_circle(c, r + 10 + 26 * (1.0 - glow[k] / 1.6), Color(TEXT, 0.8 * glow[k] / 1.6))
+		draw_circle(c, r + 11, Look.SLAB)
+		Look.wafer(self, c, r, film, f, KIND_COL[kind], Look.WELL)
+		big(c - Vector2(r, 16), str(lab.level(k)), 32, Look.on(film), 1, r * 2)
+		if w > 150.0:
+			big(c + Vector2(r + 20, -22), Lab.SKILLS[k].name, 19, TEXT, 0, w - r * 2 - 40)
+			var need := "finished"
+			if lab.level(k) < Lab.MAX_LV:
+				need = "%s to go" % fmt(maxf(1.0, Lab.xp_for(lab.level(k) + 1) - lab.xp[k]))
+			text(c + Vector2(r + 20, 20), need, 18, DIM)
 		i += 1
-	var pr := Rect2(vs.x - 12 - pw, y + BAR_H - 8, pw, STRIP_H - 4)
-	var spare := lab.power_spare()
-	draw_style_box(boxes.badge if spare > 0 else boxes.btn, pr)
-	draw_string(font, pr.position + Vector2(0, 30), "Power", HORIZONTAL_ALIGNMENT_CENTER, pw, 18, DIM)
-	draw_string(font, pr.position + Vector2(0, 58), "%d / %d" % [lab.power_total() - spare, lab.power_total()], HORIZONTAL_ALIGNMENT_CENTER, pw, 24, GOLD if spare > 0 else TEXT)
-	draw_string(font, pr.position + Vector2(0, 80), "%d spare" % spare if spare > 0 else "all used", HORIZONTAL_ALIGNMENT_CENTER, pw, 15, GOLD if spare > 0 else DIM)
+	_cells(Rect2(26, y + 208, vs.x - 52, 24))
 
 
-func bar(r: Rect2, f: float, col: Color) -> void:
-	draw_rect(r, Color("#0a0d12"))
-	draw_rect(Rect2(r.position, Vector2(r.size.x * clampf(f, 0, 1), r.size.y)), col)
+## The shared power budget, one block per cell, coloured by the skill using it.
+func _cells(r: Rect2) -> void:
+	draw_rect(r.grow(4), Look.SLAB)
+	big(r.position + Vector2(8, 5), "POWER", 14, TEXT)
+	var total: int = lab.power_total()
+	var x0 := r.position.x + 76
+	var w := minf(30.0, (r.end.x - x0) / total)
+	var i := 0
+	for k in Lab.SKILLS:
+		for j in lab.cells[k]:
+			draw_rect(Rect2(x0 + i * w, r.position.y + 3, maxf(2.0, w - 3), r.size.y - 6), KIND_COL[Lab.SKILLS[k].kind])
+			i += 1
+	var blink := 0.55 + 0.45 * sin(clock * 4.0)
+	while i < total:
+		draw_rect(Rect2(x0 + i * w, r.position.y + 3, maxf(2.0, w - 3), r.size.y - 6), Color(TEXT, blink), false, 2.0)
+		i += 1
 
 
 func _tray() -> void:
 	var y0 := vs.y - tray
-	draw_rect(Rect2(0, y0, vs.x, tray), BAR)
-	draw_line(Vector2(0, y0), Vector2(vs.x, y0), Color("#263142"), 2)
+	draw_rect(Rect2(0, y0, vs.x, tray), Look.SLAB)
 	if mode == "node" and held and moved:
 		var over := finger.y >= y0
-		draw_rect(Rect2(0, y0, vs.x, tray), Color(BAD, 0.22 if over else 0.08))
-		draw_string(font, Vector2(0, y0 + 110), "Drop here to scrap (half refund)", HORIZONTAL_ALIGNMENT_CENTER, vs.x, 26, BAD if over else DIM)
+		if over:
+			draw_rect(Rect2(0, y0, vs.x, tray), BAD)
+		big(Vector2(0, y0 + 70), "Scrap %s" % held.name, 40, Look.INK if over else TEXT, 1, vs.x)
+		text(Vector2(0, y0 + 148), "Drop here. Half the price comes back.", 22, Look.INK if over else DIM, 1, vs.x)
 		return
 	for i in KIND_ORDER.size():
 		var k: String = KIND_ORDER[i]
 		var r := button_rect(i)
 		var c := lab.cost(k)
 		var ok := lab.credits >= c
-		draw_style_box(boxes.btn if ok else boxes.btn_off, r)
-		var col: Color = KIND_COL[k] if ok else Color(KIND_COL[k], 0.35)
-		icon(k, r.position + Vector2(r.size.x * 0.5 - 16, 14), 4, col)
-		draw_string(font, r.position + Vector2(0, 74), Lab.KINDS[k].name, HORIZONTAL_ALIGNMENT_CENTER, r.size.x, 20, TEXT if ok else DIM)
-		draw_string(font, r.position + Vector2(0, 104), fmt(c) if c > 0 else "free", HORIZONTAL_ALIGNMENT_CENTER, r.size.x, 22, GOLD if ok else Color(GOLD, 0.4))
+		if i > 0:
+			draw_rect(Rect2(r.position.x - 9, r.position.y + 10, 3, r.size.y - 20), Look.WELL)
+		var at := r.position + Vector2(40, 60)
+		draw_circle(at, 31, KIND_COL[k] if ok else Look.WELL)
+		icon(k, at - Vector2(16, 16), 4, Look.INK)
+		big(r.position + Vector2(84, 34), fmt(c) if c > 0 else "free", 32, GOLD if ok else DIM, 0, r.size.x - 88)
+		text(r.position + Vector2(84, 92), Lab.KINDS[k].name, 19, TEXT if ok else DIM)
 	for i in NAV.size():
 		var r := nav_rect(i)
 		var id: String = NAV[i][0]
-		draw_style_box(boxes.badge if panels.open == id else boxes.btn, r)
-		text(Vector2(r.position.x, r.get_center().y + 8), NAV[i][1], 22, GOLD if panels.open == id else TEXT, 1, r.size.x)
-		if _wants_look(id):
-			draw_circle(Vector2(r.end.x - 14, r.position.y + 14), 6, GOLD)
+		var now_open: bool = panels.open == id
+		if now_open:
+			draw_rect(r, GOLD)
+		big(Vector2(r.position.x, r.position.y + 22), NAV[i][1], 24, Look.INK if now_open else TEXT, 1, r.size.x)
+		if not now_open and _wants_look(id):
+			draw_rect(Rect2(r.position.x + r.size.x * 0.5 - 22, r.end.y - 12, 44, 5), GOLD)
 
 
-## A gold dot on a tab that has something to do.
+## Marks a tab that has something to do.
 func _wants_look(id: String) -> bool:
 	match id:
 		"power":
@@ -849,16 +936,29 @@ func _wants_look(id: String) -> bool:
 	return false
 
 
-func wrap_text(text: String, size: int, width: float) -> PackedStringArray:
+func _toast() -> void:
+	var a := clampf(toast_t / 0.4, 0, 1)
+	var w := vs.x - 52
+	var lines := wrap_text(toast, 22, w - 52)
+	var h := 26.0 + lines.size() * 30
+	var y: float = panels.rect().end.y + 10 if panels.open != "" else top + 16.0
+	var r := Rect2(26, minf(y, vs.y - tray - h - 12), w, h)
+	draw_rect(r, Color(Look.WELL, a))
+	draw_rect(Rect2(r.position, Vector2(10, h)), Color(toast_col, a))
+	for i in lines.size():
+		text(r.position + Vector2(28, 35 + i * 30), lines[i], 22, Color(TEXT, a))
+
+
+func wrap_text(t: String, size: int, width: float) -> PackedStringArray:
 	var out := PackedStringArray()
 	var line := ""
-	for w in text.split(" "):
-		var t := w if line == "" else line + " " + w
-		if font.get_string_size(t, HORIZONTAL_ALIGNMENT_LEFT, -1, size).x > width and line != "":
+	for w in t.split(" "):
+		var longer := w if line == "" else line + " " + w
+		if font.get_string_size(longer, HORIZONTAL_ALIGNMENT_LEFT, -1, size).x > width and line != "":
 			out.append(line)
 			line = w
 		else:
-			line = t
+			line = longer
 	if line != "":
 		out.append(line)
 	return out
