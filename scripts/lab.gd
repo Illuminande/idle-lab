@@ -32,7 +32,7 @@ const NODE_SIZE := Vector2(250, 128)
 const IN_MAX := 5
 const HUB_LINES := 8
 const NEAR := 90.0           # buildings with a gap no wider than this are neighbours
-const NEXT_DOOR := 0.5      # the most that goes next door when there are lines to feed as well
+const NEXT_DOOR := 0.5      # the share neighbours can count on, however much the lines would take
 const EACH := 0.5            # what one want met adds to the pace of a building
 const STUB := 34.0           # straight run where a line leaves or enters
 const MAX_TIER := 20
@@ -801,6 +801,7 @@ func _pass() -> void:
 	met = {}
 	var fav := {}       # id -> {good: rate} handed over by neighbours the round before
 	var gives := {}     # id -> its lanes
+	var by_road := {}   # id -> what its lines took the round before; the rest is free for neighbours
 	for l in lanes:
 		gives.get_or_add(l.a, []).append(l)
 	for n in order:
@@ -843,7 +844,7 @@ func _pass() -> void:
 				run[n.id] = r
 				push[rc.out] = r * make_yield(n)
 				if gives.has(n.id):
-					handed[n.id] = _hand_over(push[rc.out] * (1.0 if outl[n.id].is_empty() else NEXT_DOOR), gives[n.id], got, fresh)
+					handed[n.id] = _hand_over(maxf(push[rc.out] * NEXT_DOOR, push[rc.out] - by_road.get(n.id, 0.0)), gives[n.id], got, fresh)
 					push[rc.out] -= handed[n.id]
 			elif mode in ["finish", "hub"]:
 				for key in got[n.id]:
@@ -867,6 +868,7 @@ func _pass() -> void:
 			if mode == "craft":
 				var rc: Dictionary = RECIPES[n.recipe]
 				var r: float = run[n.id]
+				by_road[n.id] = took.get(rc.out, 0.0)
 				if n.kind != "lodge":
 					r = minf(r, (took.get(rc.out, 0.0) + handed.get(n.id, 0.0)) / make_yield(n))
 				run[n.id] = r

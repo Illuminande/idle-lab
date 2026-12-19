@@ -98,6 +98,19 @@ func _initialize() -> void:
 		town.solve()
 		rates.append(town.rate)
 	check(rates[1] > rates[0] * 2.5 and rates[2] == rates[1], "a second good more than doubles what a cottage pays (%s)" % [rates])
+	# a full line leaves the rest for next door
+	var full_ = works(50)
+	var q1 := put(full_, "coppice", "logs", 4)
+	var q2 := put(full_, "carpenter", "planks")
+	var q3 := put(full_, "uplink", "", 6)
+	var q4 := put(full_, "cottage", "small", 4)
+	q4.pos = q1.pos + Vector2(0, 200)
+	full_.link(q1, q2)
+	full_.link(q2, q3)
+	full_.solve()
+	var all_logs: bool = full_.full[q1.id] * full_.make_yield(q1) > full_.need(q4, "logs") + 2.0 * full_.full[q2.id]
+	check(all_logs and full_.met[q4.id].logs > 0.95, "what a full line leaves goes next door (%.2f)" % full_.met[q4.id].logs)
+
 	# a ring of favours: tools to the mine whose iron made them
 	var ring = works(50)
 	var r1 := put(ring, "vein", "iron_ore")
