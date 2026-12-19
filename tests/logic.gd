@@ -18,6 +18,7 @@ func works(levels := 99) -> Object:
 	for k in lab.xp:
 		lab.xp[k] = Lab.xp_for(levels)
 		lab._lv[k] = levels
+	lab.refresh_fx()
 	return lab
 
 
@@ -49,11 +50,11 @@ func _initialize() -> void:
 				into += Data.ITEMS[i][1] * rc.in[i]
 		if Data.ITEMS.has(rc.out) and Data.ITEMS[rc.out][1] <= into and r != "charcoal":
 			bad.append("%s loses money" % r)
-	for s in Data.LORE:
-		if Data.LORE[s].size() != 10:
+	for s in Data.PERKS:
+		if Data.PERKS[s].size() != 10 or range(10).any(func(i): return Lab.perk_text(s + str(i)) == ""):
 			bad.append(s)
 	check(bad.is_empty(), "tables are sound %s" % [bad])
-	print("INFO %d buildings, %d recipes, %d goods, %d lore, %d relics" % [Data.KINDS.size(), Data.RECIPES.size(), Data.ITEMS.size(), Data.LORE.size() * 10, Data.RELICS.size()])
+	print("INFO %d buildings, %d recipes, %d goods, %d perks, %d relics" % [Data.KINDS.size(), Data.RECIPES.size(), Data.ITEMS.size(), Data.PERKS.size() * 10, Data.RELICS.size()])
 
 	# rates by hand, at level 1 with full hands
 	var a = Lab.new()
@@ -62,11 +63,9 @@ func _initialize() -> void:
 	var s := put(a, "uplink")
 	a.link(m1, f)
 	a.link(f, s)
-	a.cells = {"mining": 1, "forging": 1, "uploading": 1, "farming": 0, "crafting": 0, "cooking": 0, "scholarship": 0, "delving": 0}
 	a.solve()
 	check(near(a.run[m1.id], 1.0) and near(a.run[f.id], 0.5) and near(a.rate, 5.0), "one mine, one smelter: 5 gold/s (%.2f)" % a.rate)
 	var m2 := put(a, "vein")
-	a.cells.mining = 2
 	a.link(m2, f)
 	a.solve()
 	check(near(a.run[f.id], 0.75) and near(a.run[m1.id] + a.run[m2.id], 1.5), "two mines back up behind a 1.5x smelter (%.2f)" % a.run[f.id])
@@ -76,7 +75,6 @@ func _initialize() -> void:
 
 	# steel: coal shared between two smelters, iron the bottleneck
 	var b = works(50)
-	b.cells_bought = 500
 	var ore := put(b, "vein", "iron_ore", 6)
 	var coal := put(b, "vein", "coal", 6)
 	var ir := put(b, "forge", "iron", 6)
@@ -87,11 +85,22 @@ func _initialize() -> void:
 	b.link(coal, st)
 	b.link(ir, st)
 	b.link(st, sh)
-	b.share_hands()
 	b.solve()
-	check(near(b.run[ir.id], b.run[st.id] * 2.0), "steel eats the iron made (%.2f and %.2f)" % [b.run[ir.id], b.run[st.id]])
+	check(near(b.run[ir.id] * b.make_yield(ir), b.run[st.id] * 2.0), "steel eats the iron made (%.2f and %.2f)" % [b.run[ir.id], b.run[st.id]])
 	check(near(b.run[ore.id], b.run[ir.id] * 2.0) and near(b.run[coal.id], b.run[ir.id] + b.run[st.id] * 2.0), "ore and coal dug match what is used")
 	check(b.run.keys().all(func(id): return b.run[id] <= b.full[id] * 1.001), "nothing runs past its limit")
+
+	# two smelters' worth in one building, and a lodge that only adds parties
+	check(Lab.power("vein", 4) == 8.0 and Lab.power("lodge", 4) == 4.0, "a tier doubles")
+	check(Lab.tier_for("vein", 8.0) == 4 and Lab.tier_for("vein", 8.1) == 5 and Lab.tier_for("vein", 0.2) == 1 and Lab.tier_for("lodge", 2.5) == 3, "tiers for a size")
+	var gold0: float = b.credits
+	b.credits = 1e9
+	var bought = b.buy("quarry", Vector2(9000, 0))
+	b.upgrade(bought)
+	var paid: float = 1e9 - b.credits
+	var back: float = b.scrap(bought)
+	check(absf(back - paid * 0.5) < 2.0, "half of %.0f comes back" % paid)
+	b.credits = gold0
 
 	# marks, the order they go in, and who buys
 	check(not Lab.accepts({"kind": "gilder", "recipe": ""}, "sword") and Lab.accepts({"kind": "gilder", "recipe": ""}, "sword|1"), "gilding needs polish")
@@ -109,7 +118,6 @@ func _initialize() -> void:
 
 	# cheer
 	var c = works(50)
-	c.cells_bought = 20
 	var t := put(c, "tavern", "", 4)
 	var ba := put(c, "bakery", "bread", 8)
 	var mi := put(c, "mill", "flour", 8)
@@ -117,7 +125,6 @@ func _initialize() -> void:
 	c.link(fi, mi)
 	c.link(mi, ba)
 	c.link(ba, t)
-	c.share_hands()
 	c.solve()
 	check(c.cheer_bonus > 0.1, "bread brings cheer (+%d%%)" % roundi(c.cheer_bonus * 100))
 
@@ -128,12 +135,10 @@ func _initialize() -> void:
 	for item in Data.ITEMS:
 		var p = works(90)
 		p.credits = 1e30
-		p.cells_bought = 5000
 		var err: String = p.build_plan(item, 20.0, Vector2.ZERO)
 		if err != "":
 			check(false, "plan for %s: %s" % [item, err])
 			continue
-		p.share_hands()
 		var t0 := Time.get_ticks_usec()
 		p.solve()
 		slow = maxf(slow, (Time.get_ticks_usec() - t0) / 1000.0)
@@ -147,9 +152,7 @@ func _initialize() -> void:
 	# one jump or many, the same gold
 	var j1 = works(40)
 	j1.credits = 1e30
-	j1.cells_bought = 100
 	j1.build_plan("tools", 10.0, Vector2.ZERO)
-	j1.share_hands()
 	var j2 = Lab.new()
 	j2.from_dict(JSON.parse_string(JSON.stringify(j1.to_dict(), "", true, true)))
 	j1.credits = 0.0

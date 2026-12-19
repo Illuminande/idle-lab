@@ -102,9 +102,8 @@ func _run() -> void:
 		await process_frame
 	print("INFO first screen: %.1f ms a frame, drawing code %.1f" % [(Time.get_ticks_usec() - bt) / 20000.0, main.draw_ms])
 	var v1 = lab.nodes[0]
-	var v2 = lab.nodes[1]
-	var f = lab.nodes[2]
-	var u = lab.nodes[3]
+	var f = lab.nodes[1]
+	var u = lab.nodes[2]
 	var out_of := func(n): return main.screen(n.pos + Vector2(NS.x, NS.y * 0.5))
 	var mid_of := func(n): return main.screen(n.pos + NS * 0.5)
 	var out_dir: String = OS.get_cmdline_user_args()[0] if OS.get_cmdline_user_args().size() > 0 else ""
@@ -112,25 +111,88 @@ func _run() -> void:
 	if out_dir != "":
 		await shot(out_dir + "/01_start.png")
 
-	# wrong wire: vein into vein is refused
-	drag(out_of.call(v1), mid_of.call(v2))
-	check(lab.links.size() == 0, "vein -> vein refused (%s)" % main.toast)
-	# wire both veins into the forge, and the forge into the uplink
+	# the tutorial, start to end, doing what it says
+	check(lab.guide == 0 and main.nav().size() == 2, "a new works starts with the tutorial and two tabs")
 	drag(out_of.call(v1), mid_of.call(f))
-	drag(out_of.call(v2), scr(f) + Vector2(4, NS.y * 0.5))
+	main._process(0.02)
+	check(lab.guide == 1 and lab.links.size() == 1, "step 1: joined the Mine")
+	if out_dir != "":
+		await shot(out_dir + "/g1.png")
 	drag(out_of.call(f), mid_of.call(u))
-	check(lab.links.size() == 3, "three wires made (%d)" % lab.links.size())
-	check(lab.combo(f) == 1.5 and not lab.in_step(f), "two wires, %d apart: forge x1.5" % lab.spread(f))
-	drag(mid_of.call(f), mid_of.call(f) - Vector2(0, 95))
-	check(lab.in_step(f) and lab.combo(f) == 2.0, "moved into step: x2 (%s)" % main.toast)
+	main._process(0.02)
+	check(lab.guide == 2, "step 2: joined the Market")
+	for i in 100:
+		main._process(0.05)
+	check(lab.credits > 15, "gold comes in (%.0f)" % lab.credits)
+	tap(main.nav_rect(0).get_center())
+	if out_dir != "":
+		await shot(out_dir + "/g2.png")
+	await press("buy", "vein")
+	for i in 10:
+		main._process(0.05)
+	var v2 = lab.nodes[-1]
+	check(lab.guide == 3 and v2.kind == "vein", "step 3: a second Mine (%s)" % v2.pos)
+	if out_dir != "":
+		await shot(out_dir + "/g3.png")
+	drag(out_of.call(v2), out_of.call(v1))
+	check(lab.links.size() == 2, "mine -> mine refused (%s)" % main.toast)
+	drag(out_of.call(v2), scr(f) + Vector2(4, NS.y * 0.5))
+	main._process(0.02)
+	check(lab.guide == 4 and lab.combo(f) == 1.5, "step 4: two lines, x1.5")
+	if out_dir != "":
+		await shot(out_dir + "/g4.png")
+	# halfway through a drag it already sits on the grid
+	var spot2: Vector2 = main.screen(main._guide_spot() + NS * 0.5)
+	touch(mid_of.call(v2), true)
+	slide(0, mid_of.call(v2) + Vector2(33, 27))
+	slide(0, spot2 + Vector2(9, -11))
+	check(v2.pos == main._guide_spot(), "it snaps to the cell under the finger")
+	if out_dir != "":
+		await shot(out_dir + "/g4b.png")
+	touch(spot2 + Vector2(9, -11), false)
+	main._process(0.02)
+	check(lab.in_step(f) and lab.combo(f) == 2.0 and lab.guide == 5, "step 5: harmony, x2 (%s)" % main.toast)
+	if out_dir != "":
+		await shot(out_dir + "/g5.png")
+	tap(mid_of.call(f))
+	main._process(0.02)
+	check(lab.guide == 6, "step 6: looked inside")
+	if out_dir != "":
+		await shot(out_dir + "/g6.png")
+	tap(Vector2(700, main.top + 2))
+	main._process(0.02)
+	check(lab.guide == 7, "step 7: closed it")
+	if out_dir != "":
+		await shot(out_dir + "/g7.png")
+	tap(Vector2(100, main.top - 40))
+	main._process(0.02)
+	check(lab.guide == 8 and main.nav().size() == 3, "step 8: skills seen, Orders appears")
+	if out_dir != "":
+		await shot(out_dir + "/g8.png")
+	tap(main.nav_rect(1).get_center())
+	main._process(0.02)
+	check(lab.guide == 9 and main.panels.open == "orders", "step 9: orders")
+	if out_dir != "":
+		await shot(out_dir + "/g9.png")
+	tap(main._guide_button().get_center())
+	check(lab.guide == -1, "done")
+	main.panels.open = ""
+	main._process(0.02)
+	check(lab.links.size() == 3 and lab.rate > 9.0, "it all earns %.1f/s" % lab.rate)
 	# duplicate refused
 	drag(out_of.call(v1), mid_of.call(f))
 	check(lab.links.size() == 3, "duplicate refused (%s)" % main.toast)
+	# dropped on top of another, it slides off
+	var home: Vector2 = v2.pos
+	drag(mid_of.call(v2), mid_of.call(f))
+	check(not main._taken(v2.pos, v2) and v2.pos.distance_to(f.pos) < 400, "dropped on another it lands beside it %s" % v2.pos)
+	v2.pos = home
+	lab.dirty = true
 
 	# move a machine and check it snapped
 	var before: Vector2 = u.pos
-	drag(mid_of.call(u), mid_of.call(u) + Vector2(63, 41))
-	check(u.pos != before and fmod(u.pos.x, 20.0) == 0.0 and fmod(u.pos.y, 20.0) == 0.0, "uplink moved and snapped to %s" % u.pos)
+	drag(mid_of.call(u), mid_of.call(u) + Vector2(83, 41))
+	check(u.pos != before and fmod(u.pos.x, 40.0) == 0.0 and fmod(u.pos.y, 40.0) == 0.0, "uplink moved and snapped to %s" % u.pos)
 
 	# run 30 seconds of lab time
 	for i in 600:
@@ -140,7 +202,7 @@ func _run() -> void:
 		await shot(out_dir + "/02_wired.png")
 
 	# skills: working earns xp and levels
-	for i in 600:
+	for i in 2400:
 		main._process(0.05)
 	check(lab.level("mining") > 1, "mining levelled up to %d" % lab.level("mining"))
 	check(lab.xp.forging > 0 and lab.xp.uploading > 0, "forging and uploading earned xp")
@@ -148,30 +210,8 @@ func _run() -> void:
 	# power panel: open from the strip, move cells, refuse when none are spare
 	tap(Vector2(100, main.top - 40))
 	check(main.panels.open == "skills", "skills panel opens")
-	await press("share")
-	while lab.power_spare() > 0:
-		if not await press("power", ["mining", 1]):
-			break
-	var cell0: int = lab.cells.uploading
-	await press("power", ["uploading", 1])
-	check(lab.cells.uploading == cell0, "no spare power refused (%s)" % main.toast)
 	if out_dir != "":
 		await shot(out_dir + "/02b_skills.png")
-	var sp0: int = lab.power_spare()
-	await press("power", ["mining", -1])
-	check(lab.power_spare() == sp0 + 1, "took a cell back")
-	for i in 5:
-		await press("power", ["uploading", -1])
-	check(lab.cells.uploading == 0, "cells never go below zero")
-	var c1: float = lab.credits
-	for i in 100:
-		main._process(0.05)
-	check(lab.credits == c1, "an unpowered uplink earns nothing")
-	await press("power", ["uploading", 1])
-	lab.credits = 25000.0
-	var pw0: int = lab.power_total()
-	await press("cell")
-	check(lab.power_total() == pw0 + 1 and lab.credits < 10000, "bought a power cell")
 	tap(Vector2(360, main.vs.y - main.tray - 20))
 	check(main.panels.open == "", "tapping outside closes the panel")
 
@@ -189,14 +229,22 @@ func _run() -> void:
 	check(main.panels.open == "node", "tapping a building opens it")
 	await press("recipe", "coal")
 	check(lab.nodes[-1].recipe == "copper_ore", "locked seam refused (%s)" % main.toast)
+	var full0: float = lab.full[lab.nodes[-1].id]
 	await press("grow", lab.nodes[-1].id)
-	check(lab.nodes[-1].tier == 2, "grown to tier 2")
+	lab.solve()
+	check(lab.nodes[-1].tier == 2 and is_equal_approx(lab.full[lab.nodes[-1].id], full0 * 2.0), "grown: twice the work")
+	main.panels.node_id = f.id
+	var r0: float = lab.rate
+	lab.credits = 1.0e5
+	await press("grow_line", f.id)
+	lab.solve()
+	check(absf(lab.rate / r0 - 2.0) < 0.05 and v1.tier == 2 and u.tier == 2, "the whole line doubled: %.1f to %.1f" % [r0, lab.rate])
 	if out_dir != "":
 		await shot(out_dir + "/02e_node.png")
 	main.panels.open = ""
 
 	# tap the middle of the forge -> uplink wire to cut it
-	var l = lab.links[2]
+	var l = lab.links.filter(func(x): return x.a == f.id)[0]
 	var pts: PackedVector2Array = main.wire_points(l)
 	var spot: Vector2 = pts[pts.size() / 2]
 	for q in pts:
@@ -297,18 +345,20 @@ func _run() -> void:
 	check(lab.credits > c2, "waking the phone pays for the time asleep")
 	main.panels.open = ""
 
-	# lore: learn one, refuse one
-	tap(main.nav_rect(2).get_center())
-	await press("tab", "mining")
-	lab.credits = 1.0e6
-	await press("pick", "mining0")
-	await press("learn", "mining0")
-	check(lab.lore.has("mining0"), "learned lore at mining %d" % lab.level("mining"))
-	await press("pick", "mining9")
-	if out_dir != "":
-		await shot(out_dir + "/05_lore.png")
-	await press("learn", "mining9")
-	check(not lab.lore.has("mining9"), "locked lore refused (%s)" % main.toast)
+	# perks come with levels
+	lab.xp.mining = 0.0
+	lab._lv.mining = 4
+	lab._relevel("mining")
+	lab.refresh_fx()
+	check(lab.fx("spd:mining") == 0.0, "no perk at mining 4")
+	lab._gain_xp("mining", Lab.xp_for(5))
+	main._process(0.02)
+	check(lab.fx("spd:mining") == 0.25, "mining 5 brings one (%s)" % main.toast)
+	for k in ["mining", "forging", "uploading"]:
+		lab._gain_xp(k, Lab.xp_for(8))
+	main.look_t = 0.0
+	main._process(0.02)
+	check(main.nav().any(func(x): return x[0] == "plan"), "the planner opens (%s)" % main.toast)
 
 	# plan copper and have it built
 	main.panels.open = ""
@@ -327,7 +377,7 @@ func _run() -> void:
 		await shot(out_dir + "/05d_built.png")
 
 	# orders and coffers
-	tap(main.nav_rect(3).get_center())
+	tap(main.nav_rect(2).get_center())
 	lab.orders[0].got = lab.orders[0].need
 	lab.orders[0].coffer = "coffer1"
 	var cf: float = lab.coffers.coffer1
@@ -341,7 +391,7 @@ func _run() -> void:
 	main.panels.open = ""
 
 	# test mode leaves the real lab alone
-	tap(main.nav_rect(5).get_center())
+	tap(main.nav_rect(main.nav().size() - 1).get_center())
 	var real_c: float = lab.credits
 	var real_xp: float = lab.xp.mining
 	await press("test_on")
@@ -356,18 +406,30 @@ func _run() -> void:
 	await press("test_off")
 	check(not main.testing and absf(main.lab.xp.mining - real_xp) < 200 and absf(main.lab.credits - real_c) < 5000, "the real lab came back unchanged")
 	lab = main.lab
+	main.panel_action("guide_on", null)
+	main._process(0.02)
+	check(main.practice and main.lab.guide == 0 and main.lab.nodes.size() == 3, "the tutorial runs again on a works of its own")
+	tap(main._guide_button().get_center())
+	check(not main.practice and main.lab.nodes.size() > 4, "skipping it goes back")
+	lab = main.lab
+	lab.coffers.coffer2 = 5.0
+	main.panels.coffer = "coffer2"
+	main.panels.open = "orders"
+	await press("open_all", "coffer2")
+	check(lab.coffers.coffer2 < 1.0 and main.panels.prize.n == 5, "opened all five %s" % main.panels.prize)
+	main.panels.open = ""
 
 	main.panel_action("sample", null)
 	check(main.testing and main.lab.nodes.size() > 25, "the two-week works opens")
 	main.panel_action("test_off", null)
-	check(main.lab.nodes.size() < 12, "and closes again")
+	check(not main.testing and main.lab.nodes.size() < 16, "and closes again")
 	lab = main.lab
 
 	# relics
 	main.panels.open = ""
-	tap(main.nav_rect(4).get_center())
 	lab.slotted = []
 	lab.relics = {"prism": true, "fuse": true}
+	tap(main.nav_rect(3).get_center())
 	await press("relic_pick", "prism")
 	await press("relic", "prism")
 	check(lab.using("prism"), "slotted the prism")
@@ -380,8 +442,6 @@ func _run() -> void:
 	# a big late-game lab
 	main.panels.open = ""
 	for k in Lab.SKILLS:
-		for i in 10:
-			lab.lore[k + str(i)] = true
 		lab._gain_xp(k, 4.0e8)
 	lab.refresh_fx()
 	lab.credits = 1.0e30
@@ -405,7 +465,6 @@ func _run() -> void:
 	main.panels.plan_rate = 8
 	for p in [["armour", 30.0], ["cloak", 40.0], ["pie", 40.0]]:
 		print("INFO plan ", p, lab.build_plan(p[0], p[1], Vector2(3000, lab.nodes.size() * 60)))
-	lab.share_hands()
 	main.fit()
 	main.toast_t = 0.0
 	var t0 := Time.get_ticks_usec()
@@ -435,7 +494,7 @@ func _run() -> void:
 		await process_frame
 	print("INFO big works frame with drawing: %.1f ms, drawing alone %.1f, %d buildings" % [(Time.get_ticks_usec() - t0) / 20000.0, main.draw_ms, lab.nodes.size()])
 	if out_dir != "":
-		for tabs in [["build", "cooking"], ["build", "delving"], ["plan", ""], ["skills", ""], ["orders", ""], ["lore", "farming"]]:
+		for tabs in [["build", "cooking"], ["build", "delving"], ["plan", ""], ["skills", ""], ["orders", ""]]:
 			main.panels.open = tabs[0]
 			if tabs[1] != "":
 				main.panels.tab = tabs[1]
@@ -443,11 +502,11 @@ func _run() -> void:
 	main.panels.open = ""
 
 	# erase needs two taps
-	tap(main.nav_rect(5).get_center())
+	tap(main.nav_rect(main.nav().size() - 1).get_center())
 	await press("reset")
 	check(main.lab.nodes.size() > 10, "one tap doesn't erase")
 	await press("reset")
-	check(main.lab.nodes.size() == 4 and main.lab.credits == 0, "second tap starts over")
+	check(main.lab.nodes.size() == 3 and main.lab.guide == 0 and main.lab.credits == 0, "second tap starts over")
 	Save.erase(DIR + "lab.json")
 	print("DONE fails=%d" % fails)
 	quit(1 if fails else 0)

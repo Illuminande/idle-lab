@@ -4,16 +4,15 @@ extends SceneTree
 const Lab = preload("res://scripts/lab.gd")
 const Data = preload("res://scripts/data.gd")
 const GOALS := {
-	"forging": ["starblade", "crown", "armour", "sword", "gold", "tools", "silver", "steel", "iron", "copper"],
+	"forging": ["starblade", "crown", "armour", "sword", "gold", "tools", "silver", "steel", "iron"],
 	"farming": ["pie", "salve", "cloak", "ale", "bread", "cloth", "flour", "planks"],
 	"crafting": ["tapestry", "gargoyle", "cloak", "shield", "bow", "barrel", "cloth", "planks"],
 	"cooking": ["elixir", "pie", "salve", "ale", "bread", "flour"],
 	"scholarship": ["chart", "book", "parchment"],
 	"delving": ["coffer4", "coffer3", "coffer2", "coffer1"],
 }
-var built_for := ""
-var built_hands := 0
-var rebuilds := 0
+var lines := {}      # skill -> [good, a building in its line]
+var taps := 0
 
 
 func _initialize() -> void:
@@ -24,8 +23,9 @@ func _initialize() -> void:
 	lab.rng.seed = int(a[2]) if a.size() > 2 else 1
 	lab.start()
 	lab.matched = a.size() <= 3 or a[3] == "matched"
-	for p in [[0, 2], [1, 2], [2, 3]]:
-		lab.link(lab.nodes[p[0]], lab.nodes[p[1]])
+	lab.link(lab.nodes[0], lab.nodes[1])
+	lab.link(lab.nodes[1], lab.nodes[2])
+	lines["mining"] = ["copper", lab.nodes[1]]
 	var marks := [60, 300, 600, 1800, 3600, 4 * 3600, 86400, 3 * 86400, 7 * 86400, 14 * 86400, 30 * 86400, 60 * 86400, 90 * 86400, 180 * 86400, 270 * 86400, 365 * 86400, 500 * 86400, 600 * 86400]
 	var open := {}
 	var t := 0.0
@@ -50,7 +50,10 @@ func _initialize() -> void:
 			var lv := []
 			for k in Lab.SKILLS:
 				lv.append(str(lab.level(k)))
-			print("%7s  Lv %s  hands %d  buildings %d  %s/s  bank %s  insight %s (%s/s)  lore %d  relics %d  orders %d  rebuilds %d" % [when(t), "/".join(lv), lab.power_total(), lab.nodes.size(), short(lab.rate), short(lab.credits), short(lab.insight), short(lab.insight_rate), lab.lore.size(), lab.relics.size(), lab.orders_done, rebuilds])
+			var top := 0
+			for n in lab.nodes:
+				top = maxi(top, n.tier)
+			print("%7s  Lv %s  buildings %d  tiers %d (top %d)  %s/s  bank %s  learn %d%%  relics %d  orders %d  taps %d" % [when(t), "/".join(lv), lab.nodes.size(), lab.mouths(), top, short(lab.rate), short(lab.credits), roundi(lab.learn_bonus * 100), lab.relics.size(), lab.orders_done, taps])
 	quit()
 
 
@@ -69,101 +72,64 @@ func play(lab) -> void:
 	for i in 3:
 		if lab.orders[i].got >= lab.orders[i].need:
 			lab.claim(i)
+			taps += 1
 	for c in Data.COFFERS:
 		while lab.coffers[c] >= 1.0:
 			lab.open_coffer(c)
-	for s in Data.LORE:
-		for i in [0, 4, 1, 5, 7, 2, 8, 6, 3, 9]:
-			lab.learn(s + str(i))
 	var best: Array = lab.relics.keys()
 	best.sort_custom(func(x, y): return Data.RELICS[x].tier > Data.RELICS[y].tier)
 	best = best.slice(0, lab.slot_count())
 	if best != lab.slotted:
 		lab.slotted = best.duplicate()
 		lab.refresh_fx()
-		lab._trim_power()
-	while lab.credits > lab.cell_cost() * 4.0:
-		lab.buy_cell()
-	if lab.total_level() < 25:
-		early(lab)
-		return
-	# what to aim for, one good a skill
-	var goals := []
+	# the second mine of the tutorial
+	if lab.nodes.size() == 3 and lab.credits >= lab.cost("vein"):
+		lab.link(lab.buy("vein", Vector2(40, 640)), lab.nodes[1])
+	# a line for every skill, swapped for a better good when one opens
 	for s in GOALS:
-		if lab.skill_open(s):
-			for item in GOALS[s]:
-				if not goals.has(item) and lab.plan_block(lab.plan(item, 1.0)) == "":
-					goals.append(item)
-					break
-	var key := ",".join(goals)
-	if key == built_for and lab.power_total() < built_hands * 1.12 + 2:
-		lab.share_hands()
+		if not lab.skill_open(s):
+			continue
+		for item in GOALS[s]:
+			if lines.has(s) and lines[s][0] == item:
+				break
+			if lab.plan_block(lab.plan(item, 1.0 if not Data.COFFERS.has(item) else 1.0 / 720.0)) != "":
+				continue
+			raise(lab, s, item)
+			break
+	# then spend what is left on the line that is cheapest to double
+	for i in 40:
+		var pick = null
+		for s in lines:
+			var c: float = lab.line_cost(lines[s][1])
+			if pick == null or c < pick[0]:
+				pick = [c, lines[s][1]]
+		if pick[0] > lab.credits or lab.line_of(pick[1]).is_empty():
+			break
+		lab.grow_line(pick[1])
+		taps += 2
+
+
+## Tears the old line down and raises the new one, as big as the purse allows.
+func raise(lab, s: String, item: String) -> void:
+	var old: Array = lab.line_of(lines[s][1]) if lines.has(s) else []
+	var shop: String = "library" if s == "scholarship" and lab.kind_open("library") else "uplink"
+	var back := 0.0
+	var unit := 1.0 if not Data.COFFERS.has(item) else 1.0 / 720.0
+	# what it would cost once the old one is sold
+	for n in old:
+		for t in range(1, n.tier):
+			back += lab.grow_cost(n.kind, t) * 0.5
+	var floor_: float = lab.plan_cost(lab.plan(item, unit), unit, shop)
+	if floor_ > (lab.credits + back) * 0.7:
 		return
-	rebuild(lab, goals, key)
-
-
-func early(lab) -> void:
-	for i in 20:
-		var v: int = lab.count_tiers("vein")
-		var f: int = lab.count_tiers("forge")
-		var u: int = lab.count_tiers("uplink")
-		if v + f + u >= lab.power_total():
-			break
-		var kind := "uplink" if u < f * 0.6 else "forge" if f < v * 0.7 else "vein"
-		var n = lab.nodes.filter(func(x): return x.kind == kind)[0]
-		if lab.upgrade(n) != "":
-			break
-	lab.share_hands()
-
-
-## Pulls everything down and raises a line for each goal, hands split evenly.
-func rebuild(lab, goals: Array, key: String) -> void:
-	var keep: Dictionary = lab.to_dict()
-	for n in lab.nodes.duplicate():
+	for n in old:
 		lab.scrap(n)
-	var ok := true
-	var hands: int = lab.power_total()
-	for g in goals.size():
-		var item: String = goals[g]
-		var share := float(hands - used(lab)) / (goals.size() - g)
-		var lo := 0.0001
-		var hi := 4000.0
-		for i in 30:
-			var mid := sqrt(lo * hi)
-			if size_of(lab, item, mid) <= share:
-				lo = mid
-			else:
-				hi = mid
-		var shop := "library" if item in GOALS.scholarship and lab.kind_open("library") else "uplink"
-		# afford what we can
-		while lo > 0.0001 and lab.plan_cost(lab.plan(item, lo), lo, shop) > lab.credits:
-			lo *= 0.7
-		if lab.build_plan(item, lo, Vector2(0, g * 900), shop) != "":
-			ok = false
-			break
-	if not ok and lab.nodes.size() < 4:
-		lab.nodes.clear()
-		lab.links.clear()
-		lab._by_id.clear()
-		lab.from_dict(keep)
-		lab.orders = lab.orders.slice(0, 3)
-		return
-	rebuilds += 1
-	built_for = key
-	built_hands = hands
-	lab.share_hands()
-
-
-func used(lab) -> int:
-	var c := 0
-	for s in Lab.SKILLS:
-		c += lab.want(s)
-	return c
-
-
-func size_of(lab, item: String, rate: float) -> int:
-	var c := 0
-	var rows: Array = lab.plan(item, rate)
-	for w in rows:
-		c += w.need
-	return c + (0 if Data.COFFERS.has(item) else lab._stalls(rows, rate))
+	var r := unit
+	while lab.plan_cost(lab.plan(item, r * 1.5), r * 1.5, shop) < lab.credits and lab.plan_block(lab.plan(item, r * 1.5)) == "":
+		r *= 1.5
+	var n0: int = lab.nodes.size()
+	if lab.build_plan(item, r, Vector2(0, 3000), shop) == "":
+		lines[s] = [item, lab.nodes[n0]]
+	else:
+		lines.erase(s)
+	taps += 6

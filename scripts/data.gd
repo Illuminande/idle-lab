@@ -1,5 +1,5 @@
 extends RefCounted
-## The world as tables: goods, recipes, buildings, skills, lore, relics and coffers.
+## The world as tables: goods, recipes, buildings, skills, perks, relics and coffers.
 ## Ids are in people's saves. vein/forge/uplink and uploading are old names that stay.
 
 ## One entry per skill. "opens" is the total level that unlocks it.
@@ -14,7 +14,7 @@ const SKILLS := {
 	"delving": {"name": "Delving", "col": "#ad9be0", "icon": "lodge", "opens": 150},
 }
 
-## name, value in gold, weight, colour, icon, insight when studied (0 = a little, from its value)
+## name, value in gold, weight, colour, icon, how much study it is worth (0 = a little, from its value)
 const ITEMS := {
 	"copper_ore": ["Copper Ore", 1.0, 1.0, "#c58a63", "ore", 0.0],
 	"coal": ["Coal", 2.0, 1.0, "#77716b", "ore", 0.0],
@@ -122,7 +122,7 @@ const KINDS := {
 	"uplink": {"name": "Market", "mode": "market", "skill": "uploading", "lv": 1, "cost": 60.0, "cap": 1.0, "pay": 1.0, "body": "gate", "info": "Sells anything, but only so much weight a second. Light, dear goods fill it best."},
 	"packer": {"name": "Packing House", "mode": "finish", "skill": "uploading", "lv": 20, "cost": 12000.0, "cap": 0.8, "mod": 8, "body": "gate", "info": "Packs goods to half their weight. Nothing more can be done to them after."},
 	"guildhall": {"name": "Guildhall", "mode": "market", "skill": "uploading", "lv": 40, "cost": 2.0e6, "cap": 0.7, "pay": 2.0, "finished": true, "body": "gate", "info": "Pays double, but only for goods that were polished, engraved or gilded."},
-	"hub": {"name": "Crossroads", "mode": "hub", "skill": "uploading", "lv": 8, "cost": 150.0, "cap": 12.0, "body": "gate", "free": true, "info": "Joins and splits lines. Takes up to 8 in and 8 out, and needs no hands."},
+	"hub": {"name": "Crossroads", "mode": "hub", "skill": "uploading", "lv": 8, "cost": 150.0, "cap": 12.0, "body": "gate", "free": true, "info": "Joins and splits lines. Takes up to 8 in and 8 out."},
 	"field": {"name": "Field", "mode": "craft", "skill": "farming", "lv": 1, "cost": 80.0, "body": "hedge", "info": "Grows wheat, flax and herbs."},
 	"coppice": {"name": "Coppice", "mode": "craft", "skill": "farming", "lv": 1, "cost": 80.0, "body": "hedge", "info": "A wood cut in turns, so there are always logs."},
 	"pasture": {"name": "Pasture", "mode": "craft", "skill": "farming", "lv": 18, "cost": 3000.0, "body": "hedge", "info": "Sheep. They eat wheat and give wool."},
@@ -137,29 +137,26 @@ const KINDS := {
 	"brewhouse": {"name": "Brewhouse", "mode": "craft", "skill": "cooking", "lv": 8, "cost": 1200.0, "body": "house", "info": "Ale, salves and elixirs."},
 	"tavern": {"name": "Tavern", "mode": "tavern", "skill": "cooking", "lv": 5, "cost": 2000.0, "cap": 0.5, "body": "house", "info": "Feeds your people. Cheer speeds up everything except farming and cooking."},
 	"scribe": {"name": "Scribe", "mode": "craft", "skill": "scholarship", "lv": 1, "cost": 1500.0, "body": "house", "info": "Parchment, books and star charts."},
-	"library": {"name": "Library", "mode": "study", "skill": "scholarship", "lv": 1, "cost": 2500.0, "cap": 0.3, "body": "gate", "info": "Studies goods for insight, which pays for lore. Books teach the most."},
+	"library": {"name": "Library", "mode": "study", "skill": "scholarship", "lv": 1, "cost": 2500.0, "cap": 0.3, "body": "gate", "info": "Studies goods, and every skill learns faster for it. Books teach the most."},
 	"lodge": {"name": "Lodge", "mode": "craft", "skill": "delving", "lv": 1, "cost": 25000.0, "body": "gate", "info": "Sends people below with food and arms. They come back with sealed coffers."},
 }
 const CHEER := {"bread": 1.0, "ale": 1.5, "pie": 5.0, "elixir": 20.0}
 const MODS := [[1, "Polished", 1.6, 1.0], [2, "Engraved", 2.0, 1.0], [4, "Gilded", 3.0, 1.5], [8, "Packed", 1.0, 0.5]]
 
-## Lore, ten pieces a skill in a fixed shape: a trunk (1, 2, 3, 4) with a left branch
-## (a, b, c) off 1 and a right branch (d, e, f) off 2. Effects: spd, xp, cost, yield (by
-## skill), pay, cap, insight, coffer, hands, lines, cheer, four, find (whole works).
-const LORE_LV := [5, 20, 45, 80, 12, 35, 65, 28, 55, 90]
-const LORE_AT := [[1, 0], [1, 1], [1, 2], [1, 3], [0, 1], [0, 2], [0, 3], [2, 1], [2, 2], [2, 3]]
-const LORE_NEEDS := [-1, 0, 1, 2, 0, 4, 5, 1, 7, 8]
-const LORE := {
+## What levels bring, ten to a skill: the first at PERK_LV[0], and so on. Effects: spd, xp,
+## cost, yield (by skill), pay, cap, insight, coffer, all, lines, cheer, four, find (whole works).
+const PERK_LV := [5, 20, 45, 80, 12, 35, 65, 28, 55, 90]
+const PERKS := {
 	"mining": [["Softer Seams", "spd", 0.25], ["Pit Ponies", "spd", 0.3], ["Deep Shafts", "spd", 0.4], ["Bones of the Hill", "yield", 0.5], ["Timber Props", "cost", 0.85], ["Third Line", "lines", 1], ["Night Candles", "xp", 0.25], ["Canary Cages", "xp", 0.15], ["Ore Washing", "yield", 0.25], ["Dowsing Rods", "find", 0.5]],
 	"forging": [["Bigger Bellows", "spd", 0.25], ["Hard Anvils", "spd", 0.3], ["Four Hammers", "four", 1], ["Master's Mark", "yield", 0.5], ["Apprentices", "cost", 0.85], ["Slag Sorting", "yield", 0.25], ["Water Hammer", "spd", 0.5], ["Journeymen", "xp", 0.15], ["Trade Secrets", "xp", 0.25], ["White Heat", "spd", 0.6]],
-	"uploading": [["Honest Scales", "pay", 0.2], ["Wider Stalls", "cap", 0.3], ["Second Gatehouse", "hands", 5], ["Royal Charter", "pay", 0.6], ["Handcarts", "cap", 0.25], ["Letters of Credit", "pay", 0.25], ["Harbour Rights", "cap", 0.5], ["Haggling", "xp", 0.2], ["Banner Days", "pay", 0.3], ["Free City", "hands", 12]],
-	"farming": [["Crop Rotation", "spd", 0.25], ["Heavy Plough", "spd", 0.3], ["Windbreaks", "yield", 0.3], ["Full Barns", "yield", 0.5], ["Common Land", "cost", 0.85], ["Good Muck", "yield", 0.25], ["Ox Teams", "spd", 0.5], ["Almanac", "xp", 0.2], ["Seed Saving", "spd", 0.4], ["Harvest Home", "hands", 6]],
+	"uploading": [["Honest Scales", "pay", 0.2], ["Wider Stalls", "cap", 0.3], ["Second Gatehouse", "all", 0.1], ["Royal Charter", "pay", 0.6], ["Handcarts", "cap", 0.25], ["Letters of Credit", "pay", 0.25], ["Harbour Rights", "cap", 0.5], ["Haggling", "xp", 0.2], ["Banner Days", "pay", 0.3], ["Free City", "all", 0.25]],
+	"farming": [["Crop Rotation", "spd", 0.25], ["Heavy Plough", "spd", 0.3], ["Windbreaks", "yield", 0.3], ["Full Barns", "yield", 0.5], ["Common Land", "cost", 0.85], ["Good Muck", "yield", 0.25], ["Ox Teams", "spd", 0.5], ["Almanac", "xp", 0.2], ["Seed Saving", "spd", 0.4], ["Harvest Home", "all", 0.15]],
 	"crafting": [["Sharp Saws", "spd", 0.25], ["Treadle Lathe", "spd", 0.3], ["Pattern Books", "yield", 0.3], ["Guild of Crafts", "pay", 0.4], ["Offcuts", "cost", 0.85], ["Fine Grit", "spd", 0.35], ["Steady Hands", "yield", 0.4], ["Apprentice Pieces", "xp", 0.2], ["Workshop Songs", "spd", 0.4], ["Masterworks", "pay", 0.5]],
-	"cooking": [["Stone Ovens", "spd", 0.25], ["Sourdough", "yield", 0.25], ["Long Tables", "cheer", 0.3], ["King's Feast", "cheer", 0.5], ["Shared Hearths", "cost", 0.85], ["Cellars", "spd", 0.35], ["Copper Stills", "yield", 0.4], ["Grandmother's Notes", "xp", 0.2], ["Minstrels", "cheer", 0.3], ["Open Kitchens", "hands", 8]],
-	"scholarship": [["Good Ink", "spd", 0.25], ["Reading Glasses", "insight", 0.3], ["Copyists", "spd", 0.4], ["The Great Index", "insight", 0.8], ["Borrowed Books", "cost", 0.85], ["Marginalia", "insight", 0.25], ["Travelling Scholars", "hands", 6], ["Debates", "xp", 0.2], ["Star Tables", "insight", 0.5], ["University", "xp", 0.4]],
+	"cooking": [["Stone Ovens", "spd", 0.25], ["Sourdough", "yield", 0.25], ["Long Tables", "cheer", 0.3], ["King's Feast", "cheer", 0.5], ["Shared Hearths", "cost", 0.85], ["Cellars", "spd", 0.35], ["Copper Stills", "yield", 0.4], ["Grandmother's Notes", "xp", 0.2], ["Minstrels", "cheer", 0.3], ["Open Kitchens", "all", 0.2]],
+	"scholarship": [["Good Ink", "spd", 0.25], ["Reading Glasses", "insight", 0.3], ["Copyists", "spd", 0.4], ["The Great Index", "insight", 0.8], ["Borrowed Books", "cost", 0.85], ["Marginalia", "insight", 0.25], ["Travelling Scholars", "all", 0.1], ["Debates", "xp", 0.2], ["Star Tables", "insight", 0.5], ["University", "xp", 0.4]],
 	"delving": [["Rope and Lanterns", "spd", 0.25], ["Old Maps", "spd", 0.3], ["Bigger Packs", "coffer", 0.25], ["Second Key", "coffer", 0.5], ["Pooled Supplies", "cost", 0.85], ["Field Surgeon", "spd", 0.4], ["Veterans", "spd", 0.5], ["Tall Tales", "xp", 0.25], ["Lucky Coins", "find", 0.5], ["Dragon Sense", "find", 1.0]],
 }
-## Lore bought before 1.3 -> where it lives now.
+## Lore bought before 1.3 -> the perk it became.
 const OLD_LORE := {"veins1": "mining0", "taps": "mining5", "veins2": "mining2", "forge1": "forging0", "chorus": "forging2",
 	"forge2": "forging6", "band": "uploading0", "core": "uploading2", "golden": "uploading3"}
 
@@ -167,8 +164,8 @@ const OLD_LORE := {"veins1": "mining0", "taps": "mining5", "veins2": "mining2", 
 const RELICS := {
 	"antenna": {"name": "Echo Shell", "tier": 2, "icon": "shell", "from": "uploading", "one_in": 6.0e5, "fx": {"teach": 0.2}, "info": "Trading also trains Mining and Smithing, for 20% of the XP."},
 	"prism": {"name": "Twinned Crystal", "tier": 3, "icon": "gem", "from": "mining", "one_in": 3.0e7, "fx": {"join": 0.5}, "info": "Workshops fed by two or more lines run another 0.5x faster."},
-	"ember": {"name": "Ember of the First Forge", "tier": 3, "icon": "flame", "from": "forging", "one_in": 5.0e7, "fx": {"eff": 0.5}, "info": "Extra hands give full gain instead of half."},
-	"fuse": {"name": "Bottled Storm", "tier": 4, "icon": "potion", "from": "mining", "one_in": 5.0e8, "fx": {"hands": 8}, "info": "8 more hands. Nobody asks whose."},
+	"ember": {"name": "Ember of the First Forge", "tier": 3, "icon": "flame", "from": "forging", "one_in": 5.0e7, "fx": {"grow": 0.3}, "info": "Growing a building costs 30% less."},
+	"fuse": {"name": "Bottled Storm", "tier": 4, "icon": "potion", "from": "mining", "one_in": 5.0e8, "fx": {"all": 0.4}, "info": "Everything runs 40% faster. Keep the cork in."},
 	"nail": {"name": "Horseshoe Nail", "tier": 1, "icon": "arms", "fx": {"spd:forging": 0.1}, "info": "Smithing runs 10% faster."},
 	"acorn": {"name": "Silver Acorn", "tier": 1, "icon": "plant", "fx": {"spd:farming": 0.1}, "info": "Farming runs 10% faster."},
 	"spoon": {"name": "Wooden Spoon", "tier": 1, "icon": "food", "fx": {"spd:cooking": 0.1}, "info": "Cooking runs 10% faster."},
@@ -184,25 +181,26 @@ const RELICS := {
 	"map": {"name": "Torn Map", "tier": 2, "icon": "book", "fx": {"spd:delving": 0.3}, "info": "Delving runs 30% faster."},
 	"seed": {"name": "Seed That Hums", "tier": 2, "icon": "plant", "fx": {"spd:farming": 0.3}, "info": "Farming runs 30% faster."},
 	"tongs": {"name": "Giant's Tongs", "tier": 2, "icon": "arms", "fx": {"spd:forging": 0.3}, "info": "Smithing runs 30% faster."},
-	"candle": {"name": "Candle That Won't Burn Down", "tier": 2, "icon": "flame", "fx": {"insight": 0.25}, "info": "25% more insight."},
+	"candle": {"name": "Candle That Won't Burn Down", "tier": 2, "icon": "flame", "fx": {"insight": 0.25}, "info": "Study teaches 25% more."},
 	"key": {"name": "Key to Nothing", "tier": 2, "icon": "shell", "fx": {"find": 0.3}, "info": "Relics turn up 30% more often."},
 	"pick": {"name": "Pick of the Deep Folk", "tier": 3, "icon": "arms", "fx": {"spd:mining": 0.5}, "info": "Mining runs 50% faster."},
 	"loom": {"name": "Spider's Loom", "tier": 3, "icon": "cloth", "fx": {"spd:crafting": 0.5}, "info": "Crafting runs 50% faster."},
 	"kettle": {"name": "Witch's Kettle", "tier": 3, "icon": "potion", "fx": {"spd:cooking": 0.5}, "info": "Cooking runs 50% faster."},
-	"book": {"name": "Book Reading Itself", "tier": 3, "icon": "book", "fx": {"insight": 0.6}, "info": "60% more insight."},
-	"banner": {"name": "Banner of the Lost King", "tier": 3, "icon": "cloth", "fx": {"hands": 10}, "info": "10 more hands."},
+	"book": {"name": "Book Reading Itself", "tier": 3, "icon": "book", "fx": {"insight": 0.6}, "info": "Study teaches 60% more."},
+	"banner": {"name": "Banner of the Lost King", "tier": 3, "icon": "cloth", "fx": {"all": 0.15}, "info": "Everything runs 15% faster."},
 	"coin": {"name": "Two-Headed Coin", "tier": 3, "icon": "coffer", "fx": {"coffer": 0.4}, "info": "40% chance of a second coffer."},
 	"crown": {"name": "Crown Nobody Claimed", "tier": 4, "icon": "gem", "fx": {"pay": 0.75}, "info": "Goods sell for 75% more."},
 	"hourglass": {"name": "Hourglass Running Up", "tier": 4, "icon": "shell", "fx": {"xp": 0.3}, "info": "30% more XP in every skill."},
 	"egg": {"name": "Warm Egg", "tier": 4, "icon": "flame", "fx": {"all": 0.25}, "info": "Everything runs 25% faster. It moves sometimes."},
 }
 
-## What a coffer holds: [weight, what, amount]. "worth" is the gold one is measured in.
+## What a coffer holds: [weight, what, amount]. "worth" is the gold one is measured
+## in, "lesson" how many seconds of work its old writings are worth.
 const COFFERS := {
-	"coffer1": {"name": "Muddy Coffer", "col": "#a07a52", "worth": 6.0e3, "lesson": 300.0, "table": [[40, "gold", 1.0], [22, "insight", 1.0], [14, "gold", 5.0], [12, "haste", 600], [5, "relic", 1], [0.4, "relic", 2]]},
-	"coffer2": {"name": "Iron Coffer", "col": "#9fb0bd", "worth": 8.0e4, "lesson": 4000.0, "table": [[32, "gold", 1.0], [22, "insight", 1.0], [12, "gold", 6.0], [14, "haste", 1200], [3, "relic", 1], [2, "relic", 2], [0.2, "relic", 3]]},
-	"coffer3": {"name": "Gilded Coffer", "col": "#e2bd55", "worth": 4.0e5, "lesson": 4.0e4, "table": [[28, "gold", 1.0], [22, "insight", 1.0], [12, "gold", 8.0], [14, "haste", 1800], [3, "relic", 2], [1, "relic", 3], [0.05, "relic", 4]]},
-	"coffer4": {"name": "Dragon Coffer", "col": "#c97b8b", "worth": 9.0e6, "lesson": 6.0e5, "table": [[24, "gold", 1.0], [20, "insight", 1.0], [12, "gold", 12.0], [14, "haste", 3600], [2, "relic", 3], [0.3, "relic", 4]]},
+	"coffer1": {"name": "Muddy Coffer", "col": "#a07a52", "worth": 6.0e3, "lesson": 900.0, "table": [[40, "gold", 1.0], [22, "lesson", 1.0], [14, "gold", 5.0], [12, "haste", 600], [5, "relic", 1], [0.4, "relic", 2]]},
+	"coffer2": {"name": "Iron Coffer", "col": "#9fb0bd", "worth": 8.0e4, "lesson": 1800.0, "table": [[32, "gold", 1.0], [22, "lesson", 1.0], [12, "gold", 6.0], [14, "haste", 1200], [3, "relic", 1], [2, "relic", 2], [0.2, "relic", 3]]},
+	"coffer3": {"name": "Gilded Coffer", "col": "#e2bd55", "worth": 4.0e5, "lesson": 3600.0, "table": [[28, "gold", 1.0], [22, "lesson", 1.0], [12, "gold", 8.0], [14, "haste", 1800], [3, "relic", 2], [1, "relic", 3], [0.05, "relic", 4]]},
+	"coffer4": {"name": "Dragon Coffer", "col": "#c97b8b", "worth": 9.0e6, "lesson": 7200.0, "table": [[24, "gold", 1.0], [20, "lesson", 1.0], [12, "gold", 12.0], [14, "haste", 3600], [2, "relic", 3], [0.3, "relic", 4]]},
 }
 const TIER_NAME := ["", "Common", "Uncommon", "Rare", "Legendary"]
 const TIER_COL := ["", "#b5aa97", "#8fbf8a", "#8fb0de", "#e2a94f"]

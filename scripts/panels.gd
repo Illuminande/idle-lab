@@ -1,6 +1,6 @@
 extends RefCounted
-## The panels over the board: build, plan, lore, orders, relics, skills, one building,
-## menu and welcome back. Each draw rebuilds `hits`, the list of tappable areas, so
+## The panels over the board: build, plan, orders, relics, skills, one building,
+## menu, news and welcome back. Each draw rebuilds `hits`, the list of tappable areas, so
 ## drawing and tapping agree. Nothing scrolls: long lists are split into tabs.
 
 const Lab = preload("res://scripts/lab.gd")
@@ -8,14 +8,13 @@ const Data = preload("res://scripts/data.gd")
 const Look = preload("res://scripts/look.gd")
 const RULE := Look.WELL
 const PAD := 22.0
-const RATES := [1, 2, 3, 5, 8, 12, 20, 30, 50, 80, 120, 200, 300, 500, 800, 1200, 2000, 5000]
+const RATES := [1, 2, 3, 5, 8, 12, 20, 30, 50, 80, 120, 200, 300, 500, 800, 1200, 2000, 5000, 12000, 30000]
 const SHOPS := [["uplink", "Sell"], ["library", "Study"], ["tavern", "Feed"]]
 
 var m                       # main.gd, which owns the canvas and the colours
-var open := ""              # "", build, plan, lore, orders, relics, skills, node, menu, away
+var open := ""              # "", build, plan, orders, relics, skills, node, menu, news, away
 var hits: Array = []        # {rect, act, arg}
-var tab := "mining"         # skill shown in build and lore
-var picked := ""            # selected lore
+var tab := "mining"         # skill shown in build
 var relic := ""             # selected relic
 var node_id := -1           # building shown
 var plan_item := ""
@@ -25,6 +24,7 @@ var coffer := "coffer1"
 var prize := {}             # what the last coffer held
 var prize_t := 0.0
 var away := {}              # summary for the welcome card
+var after := ""             # panel to show once this one is closed
 var sure_reset := false
 
 
@@ -38,31 +38,37 @@ func show(which: String) -> void:
 	prize = {}
 
 
+## Closes what is open and moves on to whatever is waiting behind it.
+func close() -> void:
+	open = after if after != open else ""
+	after = ""
+
+
 func height() -> float:
 	match open:
 		"build":
-			return 186 + 6 * 136
+			return 186 + maxi(2, _build_rows().size()) * 136
 		"plan":
-			return 1130
-		"lore":
-			return 186 + 4 * 150 + 220
+			return minf(1130, 440 + m.lab.plan(plan_item, plan_per_min()).size() * 58) if plan_item != "" else 150 + ceilf(_plan_goods().size() / 7.0) * 124
 		"orders":
 			return 80 + 3 * 148 + 470
 		"relics":
 			return 90 + 6 * 128 + 190
 		"skills":
-			return 90 + 8 * 100 + 110
+			return 80 + m.lab.shown_skills().size() * 116 + 60
 		"node":
 			return 760
 		"menu":
-			return 830
+			return 900
+		"news":
+			return 690
 		"away":
 			return 290 + 40.0 * _away_lines().size()
 	return 0.0
 
 
 func rect() -> Rect2:
-	return Rect2(12, m.top + 8, m.vs.x - 24, minf(height(), m.vs.y - m.tray - m.top - 16))
+	return Rect2(12, m.top + 8, m.vs.x - 24, minf(height(), m.vs.y - m.tray - m.top - 16 - m.guide_space()))
 
 
 func tap(p: Vector2) -> void:
@@ -71,7 +77,7 @@ func tap(p: Vector2) -> void:
 			m.panel_action(hits[i].act, hits[i].arg)
 			return
 	if not rect().has_point(p):
-		open = ""
+		close()
 
 
 func _hit(r: Rect2, act: String, arg = null) -> void:
@@ -128,8 +134,6 @@ func draw() -> void:
 			_build(r)
 		"plan":
 			_plan(r)
-		"lore":
-			_lore(r)
 		"orders":
 			_orders(r)
 		"relics":
@@ -140,15 +144,17 @@ func draw() -> void:
 			_node(r)
 		"menu":
 			_menu(r)
+		"news":
+			_news(r)
 		"away":
 			_away(r)
 
 
-## One square a skill. Returns the y below them.
+## One square for each open skill and the next to come. Returns the y below them.
 func _tabs(r: Rect2) -> float:
 	var w := (r.size.x - PAD * 2 + 8) / Lab.SKILLS.size()
 	var i := 0
-	for k in Lab.SKILLS:
+	for k in m.lab.shown_skills():
 		var b := Rect2(r.position.x + PAD + i * w, r.position.y + 76, w - 8, 70)
 		var on: bool = m.lab.skill_open(k)
 		var col := Color(Lab.SKILLS[k].col)
@@ -161,6 +167,17 @@ func _tabs(r: Rect2) -> float:
 
 # ---------------- build ----------------
 
+## What can be built in this skill, and the one after that.
+func _build_rows() -> Array:
+	var out := []
+	for k in Lab.KINDS:
+		if Lab.KINDS[k].skill == tab:
+			out.append(k)
+	out.sort_custom(func(a, b): return Lab.KINDS[a].lv < Lab.KINDS[b].lv)
+	var n := out.filter(m.lab.kind_open).size()
+	return out.slice(0, n + 1)
+
+
 func _build(r: Rect2) -> void:
 	var lab = m.lab
 	_header(r, "Build: " + Lab.SKILLS[tab].name, "%s gold" % m.fmt(lab.credits), m.GOLD)
@@ -170,7 +187,7 @@ func _build(r: Rect2) -> void:
 		m.big(Vector2(r.position.x + PAD, y + 40), "Not open yet", 28, m.TEXT)
 		_para(Vector2(r.position.x + PAD, y + 110), "%s opens when your levels add up to %d. They add up to %d now." % [Lab.SKILLS[tab].name, Lab.SKILLS[tab].opens, lab.total_level()], 22, m.DIM, r.size.x - PAD * 2)
 		return
-	var rows := Lab.KINDS.keys().filter(func(k): return Lab.KINDS[k].skill == tab)
+	var rows := _build_rows()
 	var h := minf(136, (r.end.y - y - 10) / rows.size())
 	for k in rows:
 		var kd: Dictionary = Lab.KINDS[k]
@@ -202,7 +219,7 @@ func _node(r: Rect2) -> void:
 	var kd: Dictionary = Lab.KINDS[n.kind]
 	var x := r.position.x + PAD
 	var w := r.size.x - PAD * 2
-	_header(r, lab.title(n), "%s · tier %d" % [Lab.SKILLS[kd.skill].name, n.tier], Color(Lab.SKILLS[kd.skill].col))
+	_header(r, lab.title(n), "%s%s" % [Lab.SKILLS[kd.skill].name, " · ×%d" % Lab.power(n.kind, n.tier) if n.tier > 1 else ""], Color(Lab.SKILLS[kd.skill].col))
 	var share: float = lab.run.get(n.id, 0.0) / maxf(1e-9, lab.full.get(n.id, 1.0))
 	var why: String = lab.why.get(n.id, "")
 	m.draw_rect(Rect2(x, r.position.y + 70, w, 10), Look.WELL)
@@ -234,7 +251,7 @@ func _node(r: Rect2) -> void:
 		for i in rc.in:
 			lines.append([i, "%s of %s wanted" % [m.per(got.get(i, 0.0)), m.per(lab.full.get(n.id, 0.0) * rc.in[i])], "in"])
 		if Lab.wants_tools(n):
-			lines.append(["tools", "%s of %s, for 50%% more" % [m.per(got.get("tools", 0.0)), m.per(Lab.TOOL_USE * n.tier)], "in"])
+			lines.append(["tools", "%s of %s, for 50%% more" % [m.per(got.get("tools", 0.0)), m.per(Lab.TOOL_USE * Lab.power(n.kind, n.tier))], "in"])
 		lines.append([rc.out, m.per(lab.run.get(n.id, 0.0) * lab.make_yield(n)), "out"])
 	else:
 		var keys := got.keys()
@@ -245,10 +262,13 @@ func _node(r: Rect2) -> void:
 				"market":
 					note += ", %s gold each" % m.fmt(lab.pay_each(n, key), true)
 				"study":
-					note += ", %s insight each" % m.fmt(Lab.lesson(key), true)
+					note += " studied"
 			lines.append([key, note, "in"])
 		if kd.mode == "market":
 			m.text(Vector2(x, y + 20), "Carries %s of weight a second." % m.fmt(lab.full.get(n.id, 0.0), true), 19, m.DIM)
+			y += 30
+		if n.kind == "library":
+			m.text(Vector2(x, y + 20), "Every skill learns %d%% faster for it." % roundi(lab.learn_bonus * 100), 19, m.DIM)
 			y += 30
 		if n.kind == "tavern":
 			m.text(Vector2(x, y + 20), "Cheer speeds up the works by %d%%." % roundi(lab.cheer_bonus * 100), 19, m.DIM)
@@ -258,15 +278,24 @@ func _node(r: Rect2) -> void:
 		m.text(Vector2(x + 54, y + 31), "%s %s" % ["Takes" if l[2] == "in" else "Makes", Lab.key_name(l[0]).to_lower()], 20, m.TEXT)
 		m.text(Vector2(x, y + 31), l[1], 20, m.GOLD if l[2] == "out" else m.DIM, 2, w)
 		y += 50
-	var price: float = lab.cost(n.kind)
+	if kd.has("free"):
+		return
 	var foot := r.end.y - 88
-	m.text(Vector2(x, foot - 18), "A tier adds one more building's work and wants one more hand.", 18, m.DIM)
-	_button(Rect2(x, foot, w * 0.62, 70), "Grow to tier %d for %s" % [n.tier + 1, m.fmt(price)], "grow", n.id, lab.credits >= price, 22)
-	if kd.mode == "craft":
-		_button(Rect2(x + w * 0.62 + 10, foot, w * 0.38 - 10, 70), "Plan this", "plan_item", Data.RECIPES[n.recipe].out, true, 22, Color(Lab.SKILLS[kd.skill].col))
+	var price: float = lab.grow_cost(n.kind, n.tier)
+	var joined: Array = lab.line_of(n)
+	var all: float = lab.line_cost(n)
+	var word := "One more party" if n.kind == "lodge" else "Double it"
+	m.text(Vector2(x, foot - 18), "A whole line doubled keeps pace with itself." if joined.size() > 1 else "Join it to others to grow a whole line at once.", 19, m.DIM)
+	_button(Rect2(x, foot, w * 0.42, 70), "%s: %s" % [word, m.fmt(price)] if lab.can_grow(n) else "As big as it gets", "grow", n.id, lab.can_grow(n) and lab.credits >= price, 22)
+	if joined.size() > 1:
+		_button(Rect2(x + w * 0.42 + 10, foot, w * 0.58 - 10, 70), "Double all %d joined: %s" % [joined.size(), m.fmt(all)], "grow_line", n.id, lab.credits >= all, 22, Color("#79c7ba"))
 
 
 # ---------------- the planner ----------------
+
+func _plan_goods() -> Array:
+	return (Data.ITEMS.keys() + Data.COFFERS.keys()).filter(func(i): return m.lab.recipe_open(m.lab.recipe_for(i)))
+
 
 func _plan(r: Rect2) -> void:
 	var lab = m.lab
@@ -275,7 +304,7 @@ func _plan(r: Rect2) -> void:
 	if plan_item == "":
 		_header(r, "Plan a good")
 		m.text(Vector2(x, r.position.y + 84), "Pick what to make. The plan works out every building it takes.", 19, m.DIM)
-		var all := Data.ITEMS.keys() + Data.COFFERS.keys()
+		var all := _plan_goods()
 		var cw := w / 7.0
 		var rh := (r.size.y - 110) / ceilf(all.size() / 7.0)
 		for i in all.size():
@@ -312,88 +341,33 @@ func _plan(r: Rect2) -> void:
 				m.icon("lock", Vector2(x + i * (sw + 10) + 14, y + 15), 3, m.DIM)
 		y += 70
 	var foot := r.end.y - 88
-	var rh := minf(58, (foot - 96 - y) / rows.size())
-	var hands := 0
+	var rh := minf(58, (foot - 60 - y) / rows.size())
 	for q in rows:
 		var rc: Dictionary = Data.RECIPES[q.recipe]
 		var col := Color(Lab.SKILLS[Lab.KINDS[rc.kind].skill].col)
-		hands += q.need
 		m.draw_rect(Rect2(x, y, w, 2), RULE)
 		_good(Vector2(x + 22 + q.depth * 10, y + rh * 0.5), rc.out, minf(20, rh * 0.45))
-		m.text(Vector2(x + 52 + q.depth * 10, y + rh * 0.5 + 7), "%d × %s%s" % [q.need, Lab.KINDS[rc.kind].name, ", " + Lab.recipe_name(q.recipe).to_lower() if Lab.recipes_of(rc.kind).size() > 1 else ""], 20, m.TEXT if lab.recipe_open(q.recipe) else m.BAD)
+		m.text(Vector2(x + 52 + q.depth * 10, y + rh * 0.5 + 7), "%s%s%s" % [Lab.KINDS[rc.kind].name, " ×%d" % Lab.power(rc.kind, q.tier) if q.tier > 1 else "", ", " + Lab.recipe_name(q.recipe).to_lower() if Lab.recipes_of(rc.kind).size() > 1 else ""], 20, m.TEXT if lab.recipe_open(q.recipe) else m.BAD)
 		m.text(Vector2(x + 330, y + rh * 0.5 + 7), m.per(q.runs * lab.make_yield({"kind": rc.kind})), 19, col, 2, 170)
-		m.text(Vector2(x, y + rh * 0.5 + 7), "have %d" % q.have, 19, m.GOLD if q.have >= q.need else m.DIM, 2, w)
+		m.text(Vector2(x, y + rh * 0.5 + 7), "have ×%d" % Lab.power(rc.kind, q.have) if q.have > 0 else "new", 19, m.GOLD if q.have >= q.tier else m.DIM, 2, w)
 		y += rh
 	if not trip:
-		var stalls: int = lab._stalls(rows, rate, shop)
-		hands += stalls
+		var size: int = lab.shop_tier(rows, rate, shop)
 		m.draw_rect(Rect2(x, y, w, 2), RULE)
 		var each: float = Data.ITEMS[plan_item][1] * (1.0 + lab.fx("pay"))
 		var yields := "%s gold a second" % m.fmt(each * rate / 60.0, true)
 		if shop == "library":
-			yields = "%s insight a second" % m.fmt(Lab.lesson(plan_item) * rate / 60.0 * (1.0 + lab.fx("insight")), true)
+			yields = "all skills learn %d%% faster" % roundi(lab.learning(lab.study + Lab.lesson(plan_item) * rate / 60.0) * 100)
 		elif shop == "tavern":
-			yields = "cheer for %d hands" % int(rate / 60.0 * Data.CHEER[plan_item] * (1.0 + lab.fx("cheer")) / Lab.CHEER_EACH)
-		m.text(Vector2(x, foot - 58), "%d × %s: %s" % [stalls, Lab.KINDS[shop].name, yields], 20, m.TEXT)
+			yields = "cheer for %d buildings" % int(rate / 60.0 * Data.CHEER[plan_item] * (1.0 + lab.fx("cheer")) / Lab.CHEER_EACH)
+		m.text(Vector2(x, foot - 24), "%s%s: %s" % [Lab.KINDS[shop].name, " ×%d" % Lab.power(shop, size) if size > 1 else "", yields], 20, m.TEXT)
 	var err: String = lab.plan_block(rows)
 	var price: float = lab.plan_cost(rows, rate, shop)
-	m.text(Vector2(x, foot - 24), "Wants %d hands. You have %d, %d of them spare." % [hands, lab.power_total(), lab.power_spare()], 20, m.DIM if hands <= lab.power_spare() else m.GOLD)
 	_button(Rect2(x, foot, w, 70), err if err != "" else "Build it all for %s" % m.fmt(price), "plan_build", shop, err == "" and lab.credits >= price, 24)
 
 
 func plan_per_min() -> float:
 	return RATES[plan_rate] / (1440.0 if Data.COFFERS.has(plan_item) else 1.0)
-
-
-# ---------------- lore ----------------
-
-func _lore(r: Rect2) -> void:
-	var lab = m.lab
-	var all: int = Lab.SKILLS.size() * 10
-	_header(r, "Lore: " + Lab.SKILLS[tab].name, "%s insight · %d of %d" % [m.fmt(lab.insight), lab.lore.size(), all], Color(Lab.SKILLS.scholarship.col))
-	var y0 := _tabs(r)
-	var foot := r.end.y - 88
-	var cw := (r.size.x - PAD * 2 - 24) / 3.0
-	var rh := minf(150, (foot - 118 - y0) / 4.0)
-	var box := func(i: int) -> Rect2:
-		var at: Array = Data.LORE_AT[i]
-		return Rect2(r.position.x + PAD + at[0] * (cw + 12), y0 + at[1] * rh + 6, cw, rh - 30)
-	for i in 10:
-		var up: int = Data.LORE_NEEDS[i]
-		if up >= 0:
-			var a: Rect2 = box.call(up)
-			var b: Rect2 = box.call(i)
-			var col: Color = m.GOLD if lab.lore.has(tab + str(up)) else Look.WELL
-			if a.position.x == b.position.x:
-				m.draw_rect(Rect2(a.get_center().x - 3, a.end.y, 6, b.position.y - a.end.y), col)
-			else:
-				var mid := a.end.y + (b.position.y - a.end.y) * 0.5
-				m.draw_polyline(PackedVector2Array([Vector2(a.get_center().x, a.end.y), Vector2(a.get_center().x, mid), Vector2(b.get_center().x, mid), Vector2(b.get_center().x, b.position.y)]), col, 6)
-	for i in 10:
-		var id := tab + str(i)
-		var c: Rect2 = box.call(i)
-		var have: bool = lab.lore.has(id)
-		var why: String = lab.lore_block(id)
-		m.draw_rect(c, m.GOLD if why == "" else Color("#4a3c22") if have else Look.WELL)
-		if picked == id:
-			m.draw_rect(c.grow(3), m.TEXT, false, 4)
-		var ink: Color = Look.INK if why == "" else m.TEXT if have else m.DIM
-		var lines: PackedStringArray = m.wrap_text(Lab.lore_of(id)[0], 19, cw - 18)
-		for j in mini(2, lines.size()):
-			m.text(c.position + Vector2(10, 26 + j * 23), lines[j], 19, ink)
-		m.text(c.position + Vector2(10, c.size.y - 10), "learned" if have else "level %d" % Data.LORE_LV[i] if lab.level(tab) < Data.LORE_LV[i] else m.fmt(Lab.lore_gold(id)), 17, ink if why == "" else m.GOLD if have else m.DIM)
-		_hit(c, "pick", id)
-	if picked == "" or Lab.lore_skill(picked) != tab:
-		m.text(Vector2(r.position.x + PAD, foot - 60), "Tap one to read what it does.", 21, m.DIM)
-		return
-	var need := "%s gold" % m.fmt(Lab.lore_gold(picked))
-	if Lab.lore_insight(picked) > 0:
-		need += " and %s insight" % m.fmt(Lab.lore_insight(picked))
-	m.big(Vector2(r.position.x + PAD, foot - 104), Lab.lore_of(picked)[0], 25, m.TEXT, 0, 330)
-	m.text(Vector2(r.position.x + PAD, foot - 84), need, 20, m.GOLD, 2, r.size.x - PAD * 2)
-	_para(Vector2(r.position.x + PAD, foot - 44), Lab.lore_text(picked), 20, m.DIM, r.size.x - PAD * 2)
-	var err: String = lab.lore_block(picked)
-	_button(Rect2(r.position.x + PAD, foot, r.size.x - PAD * 2, 70), "Learn it" if err == "" else err, "learn", picked, err == "", 24)
 
 
 # ---------------- orders and coffers ----------------
@@ -423,7 +397,8 @@ func _orders(r: Rect2) -> void:
 		if done:
 			_button(Rect2(x + w - 220, y + 28, 220, 80), "Collect", "claim", i, true, 24)
 		else:
-			_button(Rect2(x + w - 220, y + 20, 104, 48), "Plan", "plan_item", o.item, true, 19, Color("#79c7ba"))
+			if m._tab_open("plan"):
+				_button(Rect2(x + w - 220, y + 20, 104, 48), "Plan", "plan_item", o.item, true, 19, Color("#79c7ba"))
 			_button(Rect2(x + w - 108, y + 20, 108, 48), "Swap", "swap", i, false, 19)
 		y += 148
 	m.draw_rect(Rect2(x, y, w, 3), RULE)
@@ -454,14 +429,17 @@ func _orders(r: Rect2) -> void:
 			say.append("%s %s%%" % [_row_name(Data.COFFERS[coffer].table[j]), m.fmt(odds[j] * 100.0, true)])
 		_para(Vector2(x, y + 20), ", ".join(say) + ".", 18, m.DIM, w)
 	var have: int = int(lab.coffers[coffer])
-	_button(Rect2(x, foot, w, 68), "Open the %s" % Data.COFFERS[coffer].name.to_lower() if have > 0 else "Expeditions and orders bring coffers", "open", coffer, have > 0, 23)
+	var one := w if have < 2 else w * 0.62
+	if have >= 2:
+		_button(Rect2(x + one + 10, foot, w - one - 10, 68), "Open all %d" % have, "open_all", coffer, true, 23, Color("#79c7ba"))
+	_button(Rect2(x, foot, one, 68), "Open the %s" % Data.COFFERS[coffer].name.to_lower() if have > 0 else "Expeditions and orders bring coffers", "open", coffer, have > 0, 23)
 
 
 func _row_name(row: Array) -> String:
 	match row[1]:
 		"gold":
 			return "Gold" if row[2] <= 1.0 else "A heap of gold"
-		"insight":
+		"lesson":
 			return "Old writings"
 		"haste":
 			return "High spirits"
@@ -479,11 +457,21 @@ func _prize(r: Rect2) -> void:
 		"gold":
 			title = "%s gold" % m.fmt(prize.amount)
 			under = "Straight into the chest."
-		"insight":
+		"lesson":
 			ic = "book"
-			col = Color(Lab.SKILLS.scholarship.col)
-			title = "%s insight" % m.fmt(prize.amount)
+			col = Color(Lab.SKILLS[prize.id].col)
+			title = "%s XP in %s" % [m.fmt(prize.amount), Lab.SKILLS[prize.id].name]
 			under = "Old writings, still legible."
+		"all":
+			var parts := []
+			if prize.lessons > 0:
+				parts.append(plural(prize.lessons, "lesson"))
+			if prize.haste > 0.0:
+				parts.append("high spirits for %s" % m.dur(prize.haste))
+			for id in prize.relics:
+				parts.append(Data.RELICS[id].name)
+			title = "%s gold" % m.fmt(prize.gold)
+			under = "From %s%s." % [plural(prize.n, "coffer"), "" if parts.is_empty() else ", with " + ", ".join(parts)]
 		"haste":
 			ic = "flame"
 			title = "High spirits"
@@ -541,54 +529,40 @@ func _relics(r: Rect2) -> void:
 	_button(Rect2(x, foot, r.size.x - PAD * 2, 70), "Put it away" if lab.using(relic) else "Use it", "relic", relic, have, 24)
 
 
-# ---------------- skills and hands ----------------
+# ---------------- skills ----------------
 
 func _skills(r: Rect2) -> void:
 	var lab = m.lab
-	var spare: int = lab.power_spare()
-	_header(r, "Skills and hands", "%d spare of %d" % [spare, lab.power_total()], m.GOLD if spare > 0 else m.DIM)
+	_header(r, "Skills", "total level %d" % lab.total_level())
 	var x := r.position.x + PAD
 	var w := r.size.x - PAD * 2
-	var foot := r.end.y - 88
-	var h := minf(100, (foot - 46 - r.position.y - 70) / 8.0)
-	var y := r.position.y + 70
-	for k in Lab.SKILLS:
+	var rows: Array = lab.shown_skills()
+	var h := minf(116, (r.size.y - 130) / rows.size())
+	var y := r.position.y + 74
+	for k in rows:
 		var col := Color(Lab.SKILLS[k].col)
 		m.draw_rect(Rect2(x, y, w, 3), RULE)
 		if not lab.skill_open(k):
 			m.icon("lock", Vector2(x + 4, y + h * 0.5 - 12), 3, m.DIM)
-			m.text(Vector2(x + 44, y + h * 0.5 + 8), "%s opens at total level %d (now %d)" % [Lab.SKILLS[k].name, Lab.SKILLS[k].opens, lab.total_level()], 20, m.DIM)
+			m.text(Vector2(x + 44, y + h * 0.5 + 8), "%s opens when your levels add up to %d." % [Lab.SKILLS[k].name, Lab.SKILLS[k].opens], 20, m.DIM)
 			y += h
 			continue
-		m.big(Vector2(x, y + 16), "%s %d" % [Lab.SKILLS[k].name, lab.level(k)], 23, col, 0, 230)
+		m.big(Vector2(x, y + 16), "%s %d" % [Lab.SKILLS[k].name, lab.level(k)], 24, col, 0, 400)
 		var left: float = Lab.xp_for(mini(99, lab.level(k) + 1)) - lab.xp[k]
 		var xr: float = lab.xp_rate.get(k, 0.0)
-		m.text(Vector2(x, y + 34), "finished" if lab.level(k) >= 99 else "no work yet" if xr <= 0.0 else "%s to next" % m.dur(left / xr), 18, m.DIM, 2, 462)
-		var want: int = lab.want(k)
-		var have: int = lab.cells[k]
-		m.text(Vector2(x + 240, y + 34), "%d of %d" % [have, want], 18, m.BAD if have < want else m.GOLD if have > want else m.TEXT)
-		var cells := maxi(1, maxi(want, have))
-		var cw := minf(22.0, 462.0 / cells)
-		for j in maxi(want, have):
-			var b := Rect2(x + j * cw, y + h - 34, maxf(1.5, cw - 3), 20)
-			if j < have:
-				m.draw_rect(b, m.GOLD if j >= want else col)
-			else:
-				m.draw_rect(b, Color(m.BAD, 0.8), false, 2.0)
-		for by in [-1, 1]:
-			var b := Rect2(x + w - (72 if by > 0 else 154), y + (h - 68) * 0.5 + 2, 72, 68)
-			var ok: bool = have > 0 if by < 0 else spare > 0 and have < lab.cell_cap(k)
-			_button(b, "", "power", [k, by], ok)
-			var c := b.get_center()
-			var bc: Color = Look.INK if ok else m.DIM
-			m.draw_rect(Rect2(c - Vector2(15, 3.5), Vector2(30, 7)), bc)
-			if by > 0:
-				m.draw_rect(Rect2(c - Vector2(3.5, 15), Vector2(7, 30)), bc)
+		m.text(Vector2(x, y + 36), "finished" if lab.level(k) >= 99 else "nothing running" if xr <= 0.0 else "next level in %s" % m.dur(left / xr), 19, m.DIM, 2, w)
+		m.draw_rect(Rect2(x, y + h * 0.5 - 4, w, 8), Look.WELL)
+		m.draw_rect(Rect2(x, y + h * 0.5 - 4, w * lab.level_progress(k), 8), col)
+		var p: String = lab.next_perk(k)
+		if p != "":
+			m.text(Vector2(x, y + h - 24), "Level %d: %s." % [Data.PERK_LV[int(p.right(1))], Lab.perk_text(p)], 19, m.TEXT, 0, w)
 		y += h
-	var price: float = lab.cell_cost()
-	m.text(Vector2(x, foot - 14), "Another hand joins in %s, from any skill." % plural(lab.levels_to_power(), "level"), 19, m.DIM)
-	_button(Rect2(x, foot, w * 0.46, 70), "Share them out", "share", null, true, 23, Color("#79c7ba"))
-	_button(Rect2(x + w * 0.46 + 10, foot, w * 0.54 - 10, 70), "Hire one for %s" % m.fmt(price), "cell", null, lab.credits >= price, 23)
+	var extra := []
+	if lab.learn_bonus > 0.004:
+		extra.append("Study: all skills learn %d%% faster." % roundi(lab.learn_bonus * 100))
+	if lab.cheer_bonus > 0.004:
+		extra.append("Cheer: works run %d%% faster." % roundi(lab.cheer_bonus * 100))
+	m.text(Vector2(x, r.end.y - 22), "Every working building teaches its own skill." if extra.is_empty() else " ".join(extra), 19, m.GOLD if not extra.is_empty() else m.DIM)
 
 
 # ---------------- menu and welcome back ----------------
@@ -598,11 +572,11 @@ func _menu(r: Rect2) -> void:
 	var x := r.position.x + PAD
 	var w := r.size.x - PAD * 2
 	var y := r.position.y + 78
+	_button(Rect2(x, y, w, 70), "Show me how it works", "guide_on", null, not m.testing, 23, Color("#79c7ba"))
+	y += 92
 	for l in ["Drag from a coloured point to another building to join them.",
 			"Tap a line to cut it, or pull its end off a building.",
-			"Tap a building to choose what it makes and see its rates.",
-			"Two lines of equal length run in harmony, and that pays more.",
-			"Drop a building on the bar below to tear it down.",
+			"Drop a building on the bar below to sell it for half.",
 			"Work goes on while you're away, up to 24 hours."]:
 		m.text(Vector2(x, y + 12), l, 20, m.DIM)
 		y += 32
@@ -635,12 +609,8 @@ func _away_lines() -> Array:
 	var out := []
 	if away.is_empty():
 		return out
-	if away.insight >= 1.0:
-		out.append(["%s insight" % m.fmt(away.insight), Color(Lab.SKILLS.scholarship.col)])
 	for k in away.levels:
 		out.append(["%s went from %d to %d" % [Lab.SKILLS[k].name, away.levels[k][0], away.levels[k][1]], Color(Lab.SKILLS[k].col)])
-	if away.power > 0:
-		out.append(["%s more to put to work" % plural(away.power, "hand"), m.TEXT])
 	if away.coffers > 0:
 		out.append(["%s came back" % plural(away.coffers, "coffer"), m.GOLD])
 	if away.orders > 0:
@@ -661,6 +631,22 @@ func _away(r: Rect2) -> void:
 		m.text(r.position + Vector2(PAD, y), l[0], 23, l[1])
 		y += 40
 	_button(Rect2(r.position.x + PAD, r.end.y - 92, r.size.x - PAD * 2, 70), "Carry on", "close", null, true, 24)
+
+
+## Shown once to works that were built before 1.4.
+func _news(r: Rect2) -> void:
+	_header(r, "Your works got simpler")
+	var y := r.position.y + 100
+	for l in ["No more hands to share out. A building that stands is working.",
+			"Lore is gone. Its bonuses now come by themselves as skills level up.",
+			"Growing a building doubles it. It costs more, and one tap can double a whole line.",
+			"Buildings snap to the grid while you drag them.",
+			"What you spent on hands and lore is back in your chest."]:
+		m.draw_rect(Rect2(r.position.x + PAD, y - 12, 10, 10), m.GOLD)
+		y += _para(Vector2(r.position.x + PAD + 28, y), l, 22, m.TEXT, r.size.x - PAD * 2 - 28) + 24
+	var w := r.size.x - PAD * 2
+	_button(Rect2(r.position.x + PAD, r.end.y - 176, w, 74), "Show me how it works", "guide_on", null, true, 24)
+	_button(Rect2(r.position.x + PAD, r.end.y - 92, w, 70), "I'll find my way", "close", null, false, 22)
 
 
 static func plural(n: int, word: String, many := "") -> String:

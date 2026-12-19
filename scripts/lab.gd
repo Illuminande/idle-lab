@@ -1,5 +1,5 @@
 extends RefCounted
-## The works: buildings, lines, skills, hands, lore, relics, orders and coffers. No drawing
+## The works: buildings, lines, skills, perks, relics, orders and coffers. No drawing
 ## here, so the balance sim and the tests can run it without a screen.
 ##
 ## Everything runs on steady rates. solve() works out how much each building and line
@@ -19,26 +19,25 @@ const XP_LATE := 1.13        # ...and this much once past XP_TURN, for a steadie
 const XP_TURN := 30
 ## Evens out skills that get less done in the same time.
 const XP_SHARE := {"uploading": 2.2, "farming": 1.4, "crafting": 1.4, "scholarship": 1.3}
+const PRACTICE := 0.17       # sets the pace of the whole year
+const BEGINNER := 20         # below this level a skill learns up to 4 times as fast
 const LV_SPEED := 0.01       # a skill's buildings run 1% faster per level
-const POWER_START := 5
-const POWER_EVERY := 6       # 1 more hand per this many levels gained, all skills together
-const CELL_COST := 2.0e4     # the first hired hand; each one after costs more
-const CELL_GROWTH := 1.9
-const EXTRA_HAND := 0.5      # hands past one per building count for half
-const MAX_POWER_SPEED := 2.0
 const SLOT_LEVELS := [0, 120, 300, 500, 700]  # total level that opens each relic place
-const COST_GROWTH := 1.7
+const NEW_GROWTH := 3.0      # each further building of a kind costs this much more
+const GROW_COST := 15.0      # each tier costs this much more than the last, and doubles the building
 const SCRAP_REFUND := 0.5
 const OFFLINE_CAP := 86400.0
 const NODE_SIZE := Vector2(250, 128)
 const IN_MAX := 5
 const HUB_LINES := 8
-const STEP_GAP := 20.0       # lines this close in length count as equal
+const STEP_GAP := 32.0       # lines this close in length count as equal
 const STUB := 34.0           # straight run where a line leaves or enters
 const MAX_TIER := 20
+const STARTERS := ["vein", "forge", "uplink"]
 const TOOL_USE := 0.02       # tools a second that keep a mine or field 50% faster
-const CHEER_EACH := 0.02     # cheer a second one hand wants
+const CHEER_EACH := 0.02     # cheer a second that each tier in the works wants
 const CHEER_MAX := 0.5
+const LEARN := 0.04          # what a library adds to all XP, for every tenfold of study
 const HASTE := 1.5
 const HASTE_MAX := 14400.0
 const ORDERS := 3
@@ -47,15 +46,12 @@ const FINE := ["barrel", "bow", "shield", "statue", "gargoyle", "cloak", "tapest
 var nodes: Array = []    # {id, kind, pos, recipe, tier, made}
 var links: Array = []    # {id, a, b}
 var xp := {}             # skill -> total xp
-var cells := {}          # skill -> hands assigned
-var cells_bought := 0
-var lore := {}           # lore id ("mining0") -> true
+var kept := {}           # perks an old save bought before its levels would give them ("mining0")
+var guide := 0           # step of the tutorial, -1 once it is over
 var relics := {}         # relic id -> true once found
 var slotted: Array = []  # relic ids in use
 var credits := 0.0       # gold
-var insight := 0.0
 var played := 0.0        # seconds of work, time away included
-var bought := {}         # kind -> how many were paid for, tiers included
 var coffers := {}        # coffer id -> how many, with a fraction on the way
 var opened := {}         # coffer id -> how many opened
 var orders: Array = []   # {item, need, got, gold, coffer}
@@ -72,7 +68,8 @@ var why := {}            # building id -> what holds it back, "" when nothing do
 var got_in := {}         # building id -> {good: rate} used
 var carry := {}          # line id -> {key: rate}
 var rate := 0.0          # gold a second
-var insight_rate := 0.0
+var study := 0.0         # what the libraries take in
+var learn_bonus := 0.0   # and what it adds to all XP
 var cheer := 0.0
 var cheer_bonus := 0.0
 var xp_rate := {}
@@ -92,10 +89,7 @@ func _init() -> void:
 	rng.randomize()
 	for k in SKILLS:
 		xp[k] = 0.0
-		cells[k] = 0
 		_lv[k] = 1
-	for k in KINDS:
-		bought[k] = 0
 	for k in Data.COFFERS:
 		coffers[k] = 0.0
 		opened[k] = 0
@@ -103,15 +97,11 @@ func _init() -> void:
 	fill_orders()
 
 
-## The opening works: one of everything, not joined, with one spare hand.
+## The opening works: one of each, not joined.
 func start() -> void:
-	add_node("vein", Vector2(30, 330))
-	add_node("vein", Vector2(30, 600))
-	add_node("forge", Vector2(420, 560))
-	add_node("uplink", Vector2(220, 820))
-	cells.mining = 2
-	cells.forging = 1
-	cells.uploading = 1
+	add_node("vein", Vector2(40, 320))
+	add_node("forge", Vector2(400, 480))
+	add_node("uplink", Vector2(200, 840))
 
 
 func add_node(kind: String, pos: Vector2) -> Dictionary:
@@ -126,12 +116,26 @@ func add_node(kind: String, pos: Vector2) -> Dictionary:
 	return n
 
 
-func count_tiers(kind: String) -> int:
+func count(kind: String) -> int:
+	return nodes.filter(func(n): return n.kind == kind).size()
+
+
+## Every tier in the works added up: the mouths a tavern has to feed.
+func mouths() -> int:
 	var c := 0
 	for n in nodes:
-		if n.kind == kind:
-			c += n.tier
+		c += n.tier
 	return c
+
+
+## How many plain buildings a building is worth. Every tier doubles it. Lodges send one
+## more party instead, or coffers would bury you.
+static func power(kind: String, tier: int) -> float:
+	return float(tier) if kind == "lodge" else pow(2.0, tier - 1)
+
+
+static func tier_for(kind: String, units: float) -> int:
+	return maxi(1, ceili(units - 0.001) if kind == "lodge" else ceili(log(maxf(1.0, units - 0.001)) / log(2.0)) + 1)
 
 
 func node_by_id(id: int):
@@ -230,6 +234,16 @@ func total_level() -> int:
 	return t
 
 
+## The open skills and the next one to come. The rest stay out of sight.
+func shown_skills() -> Array:
+	var out := []
+	for k in SKILLS:
+		out.append(k)
+		if not skill_open(k):
+			break
+	return out
+
+
 func skill_open(skill: String) -> bool:
 	return _lv[skill] > 1 or total_level() >= SKILLS[skill].opens
 
@@ -278,8 +292,8 @@ func _relevel(skill: String) -> void:
 func _gain_xp(skill: String, amount: float) -> void:
 	xp[skill] += amount
 	if _lv[skill] < MAX_LV and xp[skill] >= xp_for(_lv[skill] + 1):
-		var p0 := power_total()
 		var s0 := slot_count()
+		var lv0: int = _lv[skill]
 		var k0 := KINDS.keys().filter(kind_open)
 		var r0 := RECIPES.keys().filter(recipe_open)
 		_relevel(skill)
@@ -290,22 +304,35 @@ func _gain_xp(skill: String, amount: float) -> void:
 		for r in RECIPES:
 			if recipe_open(r) and not r0.has(r) and k0.has(RECIPES[r].kind):
 				fresh.append(recipe_name(r))
-		events.append({"k": "level", "skill": skill, "lv": _lv[skill], "power": power_total() - p0, "slot": slot_count() > s0, "new": fresh})
+		var perks := []
+		for i in Data.PERK_LV.size():
+			if Data.PERK_LV[i] > lv0 and Data.PERK_LV[i] <= _lv[skill]:
+				perks.append(skill + str(i))
+		if not perks.is_empty():
+			refresh_fx()
+		events.append({"k": "level", "skill": skill, "lv": _lv[skill], "perks": perks, "slot": slot_count() > s0, "new": fresh})
 		dirty = true
 
 
-# ---------------- effects: lore and relics ----------------
+# ---------------- effects: perks and relics ----------------
+
+func has_perk(id: String) -> bool:
+	return kept.has(id) or level(perk_skill(id)) >= Data.PERK_LV[int(id.right(1))]
+
 
 func refresh_fx() -> void:
 	_fx = {}
-	for id in lore:
-		var e := lore_of(id)
-		var key: String = e[1]
-		if key in ["spd", "yield", "xp"]:
-			key += ":" + lore_skill(id)
-		if key == "cost":
-			_fx["cost:" + lore_skill(id)] = _fx.get("cost:" + lore_skill(id), 1.0) * e[2]
-		else:
+	for sk in SKILLS:
+		for i in Data.PERK_LV.size():
+			if not has_perk(sk + str(i)):
+				continue
+			var e: Array = Data.PERKS[sk][i]
+			var key: String = e[1]
+			if key == "cost":
+				_fx["cost:" + sk] = _fx.get("cost:" + sk, 1.0) * e[2]
+				continue
+			if key in ["spd", "yield", "xp"]:
+				key += ":" + sk
 			_fx[key] = _fx.get(key, 0.0) + e[2]
 	for r in slotted:
 		for k in RELICS[r].fx:
@@ -317,71 +344,42 @@ func fx(key: String) -> float:
 	return _fx.get(key, 0.0)
 
 
-static func lore_skill(id: String) -> String:
+static func perk_skill(id: String) -> String:
 	return id.left(-1)
 
 
-static func lore_of(id: String) -> Array:
-	return Data.LORE[lore_skill(id)][int(id.right(1))]
+static func perk_name(id: String) -> String:
+	return Data.PERKS[perk_skill(id)][int(id.right(1))][0]
 
 
-static func lore_gold(id: String) -> float:
-	var lv: int = Data.LORE_LV[int(id.right(1))]
-	return snappedf(600.0 * pow(10.0, lv / 9.0), pow(10.0, floorf(lv / 9.0) + 1))
-
-
-static func lore_insight(id: String) -> float:
-	var lv: int = Data.LORE_LV[int(id.right(1))]
-	return 0.0 if lv <= 20 else snappedf(3000.0 * pow(10.0, (lv - 28) / 11.5), 100.0)
-
-
-static func lore_text(id: String) -> String:
-	var e := lore_of(id)
-	var sk: String = SKILLS[lore_skill(id)].name
+static func perk_text(id: String) -> String:
+	var e: Array = Data.PERKS[perk_skill(id)][int(id.right(1))]
+	var sk: String = SKILLS[perk_skill(id)].name
 	var pc := "%d%%" % roundi(e[2] * 100)
 	match e[1]:
-		"spd": return "%s runs %s faster." % [sk, pc]
-		"yield": return "%s makes %s more from the same goods." % [sk, pc]
-		"xp": return "%s earns %s more XP." % [sk, pc]
-		"cost": return "%s buildings cost %d%% less." % [sk, roundi((1.0 - e[2]) * 100)]
-		"pay": return "Everything sells for %s more." % pc
-		"cap": return "Markets carry %s more weight." % pc
-		"insight": return "%s more insight from study." % pc
-		"coffer": return "%s chance of a second coffer." % pc
-		"hands": return "%d more hands." % e[2]
-		"lines": return "One more line out of every building."
-		"cheer": return "%s more cheer from food and drink." % pc
-		"four": return "Four lines into one building count for more: workshops run 2.5x, markets pay 3x."
-		"find": return "Relics turn up %s more often." % pc
+		"spd": return "%s runs %s faster" % [sk, pc]
+		"yield": return "%s makes %s more from the same goods" % [sk, pc]
+		"xp": return "%s earns %s more XP" % [sk, pc]
+		"cost": return "%s buildings cost %d%% less" % [sk, roundi((1.0 - e[2]) * 100)]
+		"pay": return "everything sells for %s more" % pc
+		"cap": return "markets carry %s more weight" % pc
+		"insight": return "study teaches %s more" % pc
+		"coffer": return "%s chance of a second coffer" % pc
+		"all": return "everything runs %s faster" % pc
+		"lines": return "one more line out of every building"
+		"cheer": return "%s more cheer from food and drink" % pc
+		"four": return "four lines in: workshops 2.5x, markets 3x"
+		"find": return "relics turn up %s more often" % pc
 	return ""
 
 
-## "" when the lore can be learned now, otherwise what is missing.
-func lore_block(id: String) -> String:
-	if lore.has(id):
-		return "You know this already."
-	var i := int(id.right(1))
-	var sk := lore_skill(id)
-	var up: int = Data.LORE_NEEDS[i]
-	if up >= 0 and not lore.has(sk + str(up)):
-		return "Learn %s first." % lore_of(sk + str(up))[0]
-	if level(sk) < Data.LORE_LV[i]:
-		return "Needs %s level %d." % [SKILLS[sk].name, Data.LORE_LV[i]]
-	if credits < lore_gold(id):
-		return "Not enough gold yet."
-	if insight < lore_insight(id):
-		return "Not enough insight yet."
-	return ""
-
-
-func learn(id: String) -> String:
-	var err := lore_block(id)
-	if err == "":
-		credits -= lore_gold(id)
-		insight -= lore_insight(id)
-		lore[id] = true
-		refresh_fx()
-	return err
+## The next perk a skill will bring, "" when it has them all.
+func next_perk(skill: String) -> String:
+	var best := -1
+	for i in Data.PERK_LV.size():
+		if not has_perk(skill + str(i)) and (best < 0 or Data.PERK_LV[i] < Data.PERK_LV[best]):
+			best = i
+	return "" if best < 0 else skill + str(best)
 
 
 func slot_count() -> int:
@@ -405,184 +403,103 @@ func toggle_relic(id: String) -> String:
 			slotted.clear()
 		slotted.append(id)
 	refresh_fx()
-	_trim_power()
 	return ""
 
 
-# ---------------- hands ----------------
-
-func _levels_gained() -> int:
-	var t := 0
-	for k in _lv:
-		t += _lv[k] - 1
-	return t
-
-
-@warning_ignore("integer_division")
-func power_total() -> int:
-	return POWER_START + cells_bought + _levels_gained() / POWER_EVERY + int(fx("hands"))
-
-
-func cell_cost() -> float:
-	return CELL_COST * pow(CELL_GROWTH, cells_bought)
-
-
-func buy_cell() -> bool:
-	if credits < cell_cost():
-		return false
-	credits -= cell_cost()
-	cells_bought += 1
-	return true
-
-
-func levels_to_power() -> int:
-	return POWER_EVERY - _levels_gained() % POWER_EVERY
-
-
-func power_spare() -> int:
-	var used := 0
-	for k in cells:
-		used += cells[k]
-	return power_total() - used
-
-
-## Hands a skill's buildings want: one each, per tier.
-func want(skill: String) -> int:
-	var c := 0
-	for n in nodes:
-		if KINDS[n.kind].skill == skill and not KINDS[n.kind].has("free"):
-			c += n.tier
-	return c
-
-
-func _extra() -> float:
-	return minf(1.0, EXTRA_HAND + fx("eff"))
-
-
-## The most hands a skill can use before extra ones do nothing.
-func cell_cap(skill: String) -> int:
-	return int(want(skill) * (1.0 + (MAX_POWER_SPEED - 1.0) / _extra()))
-
-
-## Takes back hands that no longer fit after a relic swap or a building coming down.
-func _trim_power() -> void:
-	for k in cells:
-		cells[k] = mini(cells[k], cell_cap(k))
-	while power_spare() < 0:
-		var most := ""
-		for k in cells:
-			if most == "" or cells[k] > cells[most]:
-				most = k
-		cells[most] -= 1
-	dirty = true
-
-
-func power_speed(skill: String) -> float:
-	var c := want(skill)
-	if c == 0:
-		return 1.0
-	var x: float = float(cells[skill]) / c
-	return x if x <= 1.0 else minf(MAX_POWER_SPEED, 1.0 + (x - 1.0) * _extra())
-
+# ---------------- speed ----------------
 
 func speed(skill: String) -> float:
-	var s := power_speed(skill) * (1.0 + LV_SPEED * (level(skill) - 1)) * (1.0 + fx("spd:" + skill)) * (1.0 + fx("all"))
+	var s := (1.0 + LV_SPEED * (level(skill) - 1)) * (1.0 + fx("spd:" + skill)) * (1.0 + fx("all"))
 	if not skill in ["farming", "cooking"]:
 		s *= 1.0 + cheer_bonus
 	return s * (HASTE if haste > 0.0 else 1.0)
 
 
-## Moves one hand in (+1) or out (-1). Returns "" or why it couldn't.
-func shift_power(skill: String, by: int) -> String:
-	if by > 0:
-		if power_spare() <= 0:
-			return "No spare hands. Take some from another skill first."
-		if cells[skill] >= cell_cap(skill):
-			return "%s can't use any more hands." % SKILLS[skill].name
-	elif cells[skill] <= 0:
-		return "%s has no hands to take." % SKILLS[skill].name
-	cells[skill] += by
-	dirty = true
-	return ""
-
-
-## Deals every hand out again, always to the skill that is shortest of them.
-func share_hands() -> void:
-	for k in cells:
-		cells[k] = 0
-	var w := {}
-	for k in cells:
-		w[k] = want(k)
-	for i in power_total():
-		var least := ""
-		for k in cells:
-			if w[k] > 0 and cells[k] < cell_cap(k) and (least == "" or float(cells[k]) / w[k] < float(cells[least]) / w[least]):
-				least = k
-		if least == "":
-			break
-		cells[least] += 1
-	dirty = true
-
-
 # ---------------- building ----------------
 
-func cost(kind: String) -> float:
-	# the first mine, smelter and market of a lost works are free, so nobody gets stuck
-	if kind in ["vein", "forge", "uplink"] and not nodes.any(func(n): return n.kind == kind):
-		return 0.0
-	var g := 1.25 if KINDS[kind].has("free") else COST_GROWTH
-	return floorf(KINDS[kind].cost * pow(g, bought[kind]) * _fx.get("cost:" + str(KINDS[kind].skill), 1.0))
+## Price of one more. `ahead` counts buildings a plan has in mind but hasn't raised yet.
+func cost(kind: String, ahead := 0) -> float:
+	var have := count(kind) + ahead
+	if kind in STARTERS:
+		# the first of these is free, so a lost works can always start again
+		if have == 0:
+			return 0.0
+		have -= 1
+	var g := 1.6 if KINDS[kind].has("free") else NEW_GROWTH
+	return floorf(KINDS[kind].cost * pow(g, have) * _fx.get("cost:" + str(KINDS[kind].skill), 1.0))
 
 
-func _pay(kind: String) -> void:
-	var c := cost(kind)
-	credits -= c
-	if c > 0.0:
-		bought[kind] += 1
+## Price of the tier after `tier`.
+func grow_cost(kind: String, tier: int) -> float:
+	return floorf(KINDS[kind].cost * pow(GROW_COST, tier) * _fx.get("cost:" + str(KINDS[kind].skill), 1.0) * (1.0 - fx("grow")))
 
 
-func _hire(kind: String) -> void:
-	var sk: String = KINDS[kind].skill
-	if power_spare() > 0 and cells[sk] < want(sk):
-		cells[sk] += 1
-	dirty = true
+static func can_grow(n: Dictionary) -> bool:
+	return n.tier < MAX_TIER and not KINDS[n.kind].has("free")
 
 
 func buy(kind: String, pos: Vector2):
 	if credits < cost(kind) or not kind_open(kind):
 		return null
-	_pay(kind)
-	var n := add_node(kind, pos)
-	_hire(kind)
-	return n
+	credits -= cost(kind)
+	return add_node(kind, pos)
 
 
-## One tier more: the same building does one building's work again.
 func upgrade(n: Dictionary) -> String:
-	if n.tier >= MAX_TIER:
+	if not can_grow(n):
 		return "It can't grow any bigger."
-	if credits < cost(n.kind):
-		return "You need %d more gold." % ceili(cost(n.kind) - credits) if cost(n.kind) < 1e6 else "Not enough gold yet."
-	_pay(n.kind)
+	if credits < grow_cost(n.kind, n.tier):
+		return "Not enough gold yet."
+	credits -= grow_cost(n.kind, n.tier)
 	n.tier += 1
-	_hire(n.kind)
+	dirty = true
+	return ""
+
+
+## Everything joined to a building, directly or through others, itself included.
+func line_of(n: Dictionary) -> Array:
+	var near := {}
+	for l in links:
+		near.get_or_add(l.a, []).append(l.b)
+		near.get_or_add(l.b, []).append(l.a)
+	var todo := [n.id]
+	var found := {}
+	while not todo.is_empty():
+		var x: int = todo.pop_back()
+		if found.has(x):
+			continue
+		found[x] = true
+		todo.append_array(near.get(x, []))
+	return found.keys().map(func(id): return _by_id[id]).filter(can_grow)
+
+
+func line_cost(n: Dictionary) -> float:
+	var c := 0.0
+	for q in line_of(n):
+		c += grow_cost(q.kind, q.tier)
+	return c
+
+
+func grow_line(n: Dictionary) -> String:
+	if credits < line_cost(n):
+		return "Not enough gold yet."
+	for q in line_of(n):
+		upgrade(q)
 	return ""
 
 
 func scrap(n: Dictionary) -> float:
-	var back := 0.0
-	for i in n.tier:
-		if bought[n.kind] > 0:
-			bought[n.kind] -= 1
-			var g := 1.25 if KINDS[n.kind].has("free") else COST_GROWTH
-			back += floorf(KINDS[n.kind].cost * pow(g, bought[n.kind]) * _fx.get("cost:" + str(KINDS[n.kind].skill), 1.0) * SCRAP_REFUND)
-	credits += back
 	for l in links.duplicate():
 		if l.a == n.id or l.b == n.id:
 			unlink(l.id)
 	nodes.erase(n)
 	_by_id.erase(n.id)
-	_trim_power()
+	var back := cost(n.kind)
+	for t in range(1, n.tier):
+		back += grow_cost(n.kind, t)
+	back = floorf(back * SCRAP_REFUND)
+	credits += back
+	dirty = true
 	return back
 
 
@@ -741,7 +658,7 @@ func link_by_id(id: int):
 
 # ---------------- wiring combos ----------------
 
-## 0 = nothing, 1 = two or more lines in, 2 = four lines in (needs the lore).
+## 0 = nothing, 1 = two or more lines in, 2 = four lines in (needs the perk).
 func combo_tier(n: Dictionary) -> int:
 	if not KINDS[n.kind].mode in ["craft", "market"]:
 		return 0
@@ -839,7 +756,7 @@ func solve() -> void:
 			for key in got_in[n.id]:
 				served += got_in[n.id][key] * Data.CHEER[key]
 	cheer = served * (1.0 + fx("cheer"))
-	var b := CHEER_MAX * minf(1.0, cheer / (CHEER_EACH * power_total())) * (1.0 + fx("cheer") * 0.5)
+	var b := CHEER_MAX * minf(1.0, cheer / (CHEER_EACH * maxi(1, mouths()))) * (1.0 + fx("cheer") * 0.5)
 	if not is_equal_approx(b, cheer_bonus):
 		cheer_bonus = b
 		_pass()
@@ -857,7 +774,7 @@ func _pass() -> void:
 	for n in order:
 		outl[n.id] = []
 		var kd: Dictionary = KINDS[n.kind]
-		var c: float = n.tier * (1.0 if kd.has("free") else sp[kd.skill])
+		var c: float = 1.0 if kd.has("free") else power(n.kind, n.tier) * sp[kd.skill]
 		if kd.mode == "craft":
 			c *= combo(n) / RECIPES[n.recipe].time
 		else:
@@ -882,7 +799,7 @@ func _pass() -> void:
 			var push := {}
 			if mode == "craft":
 				var rc: Dictionary = RECIPES[n.recipe]
-				boost[n.id] = 1.0 + 0.5 * minf(1.0, got[n.id].get("tools", 0.0) / (TOOL_USE * n.tier)) if wants_tools(n) else 1.0
+				boost[n.id] = 1.0 + 0.5 * minf(1.0, got[n.id].get("tools", 0.0) / (TOOL_USE * power(n.kind, n.tier))) if wants_tools(n) else 1.0
 				var r: float = full[n.id] * boost[n.id]
 				for i in rc.in:
 					r = minf(r, got[n.id].get(i, 0.0) / rc.in[i])
@@ -957,7 +874,7 @@ func _deal(amount: float, key: String, out_links: Array, got: Dictionary, load_:
 			if mode == "craft":
 				var need: float = RECIPES[b.recipe].in.get(k[0], 0.0) * lim[b.id]
 				if need == 0.0:
-					need = TOOL_USE * b.tier
+					need = TOOL_USE * power(b.kind, b.tier)
 				room = need - got[b.id].get(key, 0.0)
 			elif mode == "market":
 				room = (lim[b.id] - load_[b.id]) / k[3]
@@ -982,9 +899,7 @@ func _explain(outl: Dictionary) -> void:
 		var kd: Dictionary = KINDS[n.kind]
 		var w := ""
 		if run[n.id] < full[n.id] * 0.97 or full[n.id] <= 0.0:
-			if not kd.has("free") and power_speed(kd.skill) <= 0.0:
-				w = "no hands"
-			elif has_out(n) and outl[n.id].is_empty():
+			if has_out(n) and outl[n.id].is_empty():
 				w = "not joined"
 			else:
 				if kd.mode == "craft":
@@ -1028,7 +943,7 @@ func pay_each(n: Dictionary, key: String) -> float:
 
 func _tally() -> void:
 	rate = 0.0
-	insight_rate = 0.0
+	study = 0.0
 	sold = {}
 	xp_rate = {}
 	for k in SKILLS:
@@ -1048,7 +963,7 @@ func _tally() -> void:
 					gain += r * k[3] / kd.cap * (1.0 + log(k[2]) / 3.0)
 			"study":
 				for key in got_in[n.id]:
-					insight_rate += got_in[n.id][key] * lesson(key)
+					study += got_in[n.id][key] * lesson(key)
 					gain += got_in[n.id][key] / kd.cap * (1.0 + log(split_key(key)[2]) / 4.0)
 			"finish":
 				for key in got_in[n.id]:
@@ -1056,14 +971,22 @@ func _tally() -> void:
 			"tavern":
 				for key in got_in[n.id]:
 					gain += got_in[n.id][key] / kd.cap * (1.0 + Data.CHEER[key] * 0.4)
-		xp_rate[kd.skill] += gain * XP_SHARE.get(kd.skill, 1.0)
-	insight_rate *= 1.0 + fx("insight")
+		# output doubles with a tier, practice comes slower
+		gain *= sqrt(n.tier) / power(n.kind, n.tier)
+		xp_rate[kd.skill] += gain * PRACTICE * XP_SHARE.get(kd.skill, 1.0)
+	learn_bonus = learning(study)
 	for k in xp_rate:
-		xp_rate[k] *= 1.0 + fx("xp") + fx("xp:" + k)
+		xp_rate[k] *= lerpf(4.0, 1.0, minf(1.0, level(k) / float(BEGINNER)))
+		xp_rate[k] *= 1.0 + fx("xp") + fx("xp:" + k) + learn_bonus
 	var teach := fx("teach")
 	if teach > 0.0:
 		for k in ["mining", "forging"]:
 			xp_rate[k] += xp_rate.uploading * teach
+
+
+## What that much study adds to the XP of every skill.
+func learning(amount: float) -> float:
+	return LEARN * log(1.0 + amount * 10.0) / log(10.0) * (1.0 + fx("insight"))
 
 
 # ---------------- time ----------------
@@ -1077,7 +1000,6 @@ func step(dt: float) -> void:
 func _accrue(dt: float) -> void:
 	played += dt
 	credits += rate * dt
-	insight += insight_rate * dt
 	if haste > 0.0:
 		haste = maxf(0.0, haste - dt)
 		if haste == 0.0:
@@ -1132,9 +1054,7 @@ func advance(seconds: float, longest := 900.0) -> void:
 func offline(seconds: float) -> Dictionary:
 	var t := clampf(seconds, 0.0, OFFLINE_CAP)
 	var c0 := credits
-	var i0 := insight
 	var lv0 := _lv.duplicate()
-	var p0 := power_total()
 	var had := relics.keys()
 	var b0 := _coffer_count()
 	advance(t)
@@ -1143,9 +1063,9 @@ func offline(seconds: float) -> Dictionary:
 	for k in SKILLS:
 		if _lv[k] > lv0[k]:
 			ups[k] = [lv0[k], _lv[k]]
-	return {"away": seconds, "counted": t, "credits": credits - c0, "insight": insight - i0, "levels": ups, "coffers": _coffer_count() - b0,
+	return {"away": seconds, "counted": t, "credits": credits - c0, "levels": ups, "coffers": _coffer_count() - b0,
 		"orders": orders.filter(func(o): return o.got >= o.need).size(),
-		"power": power_total() - p0, "relics": relics.keys().filter(func(r): return not had.has(r))}
+		"relics": relics.keys().filter(func(r): return not had.has(r))}
 
 
 # ---------------- orders and coffers ----------------
@@ -1165,7 +1085,9 @@ func _new_order() -> Dictionary:
 	can.sort_custom(func(a, b): return ITEMS[RECIPES[a].out][1] < ITEMS[RECIPES[b].out][1])
 	var id: String = "copper" if can.is_empty() else can[int(can.size() * sqrt(rng.randf()) * 0.999)]
 	var rc: Dictionary = RECIPES[id]
-	var need := maxf(5.0, snappedf(rng.randf_range(400, 1400) / rc.time * (1.0 + total_level() / 80.0), 5.0))
+	var need: float = rng.randf_range(400, 1400) / rc.time * (1.0 + total_level() / 80.0)
+	need = maxf(need, sold.get(rc.out, 0.0) * rng.randf_range(900, 2700))
+	need = maxf(5.0, snappedf(need, maxf(5.0, pow(10.0, floorf(log(need) / log(10.0)) - 1.0))))
 	if orders_done == 0 and orders.is_empty():
 		need = 40.0  # the very first one is done within minutes
 	var c := ""
@@ -1235,11 +1157,13 @@ func open_coffer(id: String) -> Dictionary:
 	var box: Dictionary = Data.COFFERS[id]
 	var row: Array = box.table[i]
 	match row[1]:
-		"insight":
-			if skill_open("scholarship"):
-				var s: float = box.lesson * row[2] * rng.randf_range(0.6, 1.4)
-				insight += s
-				return {"what": "insight", "amount": s}
+		"lesson":
+			var busy := SKILLS.keys().filter(func(k): return xp_rate.get(k, 0.0) > 0.0 and level(k) < MAX_LV)
+			if not busy.is_empty():
+				var sk: String = busy[rng.randi() % busy.size()]
+				var s: float = box.lesson * xp_rate[sk] * rng.randf_range(0.6, 1.4)
+				_gain_xp(sk, s)
+				return {"what": "lesson", "amount": s, "id": sk}
 		"haste":
 			haste = minf(HASTE_MAX, haste + row[2])
 			dirty = true
@@ -1258,6 +1182,24 @@ func open_coffer(id: String) -> Dictionary:
 	return {"what": "relic", "amount": 1.0, "id": r}
 
 
+## Opens every one of a kind and adds up what was inside.
+func open_all(id: String) -> Dictionary:
+	var sum := {"what": "all", "n": 0, "gold": 0.0, "lessons": 0, "haste": 0.0, "relics": []}
+	while coffers[id] >= 1.0:
+		var got := open_coffer(id)
+		sum.n += 1
+		match got.what:
+			"gold", "again":
+				sum.gold += got.amount
+			"lesson":
+				sum.lessons += 1
+			"haste":
+				sum.haste += got.amount
+			"relic":
+				sum.relics.append(got.id)
+	return sum
+
+
 # ---------------- the planner ----------------
 
 func recipe_for(item: String) -> String:
@@ -1269,28 +1211,22 @@ func recipe_for(item: String) -> String:
 
 
 ## What it takes to make `per_min` of a good each minute at today's speeds.
-## Returns rows {recipe, runs, need, have, depth}, the good itself first.
+## Returns rows {recipe, runs, tier, have, depth}, the good itself first.
 func plan(item: String, per_min: float) -> Array:
 	var runs := {}
 	var depth := {}
 	_plan_into(item, per_min / 60.0, 0, runs, depth)
 	var rows := []
 	for r in runs:
-		var kd: Dictionary = KINDS[RECIPES[r].kind]
-		var each: float = _plain_speed(kd.skill) / RECIPES[r].time
+		var kind: String = RECIPES[r].kind
+		var each: float = speed(KINDS[kind].skill) / RECIPES[r].time
 		var have := 0
 		for n in nodes:
 			if n.recipe == r:
-				have += n.tier
-		rows.append({"recipe": r, "runs": runs[r], "need": maxi(1, ceili(runs[r] / each - 0.001)), "have": have, "depth": depth[r]})
+				have = maxi(have, n.tier)
+		rows.append({"recipe": r, "runs": runs[r], "tier": tier_for(kind, runs[r] / each), "have": have, "depth": depth[r]})
 	rows.sort_custom(func(a, b): return a.depth < b.depth)
 	return rows
-
-
-## Speed with one hand to a building, before any wiring bonus.
-func _plain_speed(skill: String) -> float:
-	var p := power_speed(skill)
-	return speed(skill) / p if p > 0.0 else 1.0
 
 
 func _plan_into(item: String, per_s: float, d: int, runs: Dictionary, depth: Dictionary) -> void:
@@ -1309,32 +1245,35 @@ func plan_block(rows: Array) -> String:
 		if not recipe_open(w.recipe):
 			var kd: Dictionary = KINDS[RECIPES[w.recipe].kind]
 			return "%s needs %s level %d." % [recipe_name(w.recipe), SKILLS[kd.skill].name, maxi(RECIPES[w.recipe].lv, kd.lv)]
+		if w.tier > MAX_TIER:
+			return "Too much for one works. Ask for less."
 	return ""
 
 
-## Price of raising the whole plan from scratch, its market stall included.
+## Price of raising the whole plan from scratch, its market included.
 func plan_cost(rows: Array, per_min: float, shop := "uplink") -> float:
-	var add := {}
-	for w in rows:
-		add[RECIPES[w.recipe].kind] = add.get(RECIPES[w.recipe].kind, 0) + w.need
+	var all := rows.map(func(w): return [RECIPES[w.recipe].kind, w.tier])
 	if not Data.COFFERS.has(RECIPES[rows[0].recipe].out):
-		add[shop] = add.get(shop, 0) + _stalls(rows, per_min, shop)
+		all.append([shop, shop_tier(rows, per_min, shop)])
+	var seen := {}
 	var total := 0.0
-	for k in add:
-		for i in add[k]:
-			total += floorf(KINDS[k].cost * pow(COST_GROWTH, bought[k] + i) * _fx.get("cost:" + str(KINDS[k].skill), 1.0))
+	for a in all:
+		total += cost(a[0], seen.get(a[0], 0))
+		seen[a[0]] = seen.get(a[0], 0) + 1
+		for t in range(1, a[1]):
+			total += grow_cost(a[0], t)
 	return total
 
 
-## How many stalls (or libraries, or taverns) it takes to get rid of it all.
-func _stalls(rows: Array, per_min: float, shop := "uplink") -> int:
+## How big a market (or library, or tavern) has to be to take it all.
+func shop_tier(rows: Array, per_min: float, shop := "uplink") -> int:
 	var w: float = split_key(RECIPES[rows[0].recipe].out)[3] if shop == "uplink" else 1.0
-	var each: float = KINDS[shop].cap * _plain_speed(KINDS[shop].skill) * (1.0 + fx("cap") if shop == "uplink" else 1.0)
-	return maxi(1, ceili(per_min / 60.0 * w / each - 0.001))
+	var each: float = KINDS[shop].cap * speed(KINDS[shop].skill) * (1.0 + fx("cap") if shop == "uplink" else 1.0)
+	return tier_for(shop, per_min / 60.0 * w / each)
 
 
-## Raises the plan in columns, right to left, and joins it up. The player still has to
-## find the hands and even out the lines.
+## Raises the plan in columns, left to right, and joins it up. Evening out the lines is
+## left to the player.
 func build_plan(item: String, per_min: float, at: Vector2, shop := "uplink") -> String:
 	var rows := plan(item, per_min)
 	var err := plan_block(rows)
@@ -1347,42 +1286,32 @@ func build_plan(item: String, per_min: float, at: Vector2, shop := "uplink") -> 
 		deep = maxi(deep, w.depth)
 	var tall := {}
 	var placed := {}
+	var tier := shop_tier(rows, per_min, shop)
 	for w in rows:
-		# big numbers become fewer, larger buildings, so the lines stay readable
-		placed[w.recipe] = _raise(RECIPES[w.recipe].kind, w.need, w.recipe, at, deep - w.depth, tall)
-	var shops := [] if Data.COFFERS.has(item) else _raise(shop, _stalls(rows, per_min, shop), "", at, deep + 1, tall)
+		placed[w.recipe] = _raise(RECIPES[w.recipe].kind, w.tier, w.recipe, at, deep - w.depth, tall)
 	for w in rows:
 		for i in RECIPES[w.recipe].in:
-			_join_all(placed[recipe_for(i)], placed[w.recipe])
-	if not shops.is_empty():
-		_join_all(placed[rows[0].recipe], shops)
+			_join(placed[recipe_for(i)], placed[w.recipe])
+	if not Data.COFFERS.has(item):
+		_join(placed[rows[0].recipe], _raise(shop, tier, "", at, deep + 1, tall))
 	return ""
 
 
-func _raise(kind: String, count_: int, recipe: String, at: Vector2, col: int, tall: Dictionary) -> Array:
-	var out := []
-	var many := mini(count_, 3)
-	for i in many:
-		var n := add_node(kind, at + Vector2(col * 390, tall.get(col, 0.0)))
-		tall[col] = tall.get(col, 0.0) + 190.0
-		if recipe != "":
-			n.recipe = recipe
-		@warning_ignore("integer_division")
-		n.tier = count_ / many + (1 if i < count_ % many else 0)
-		for t in n.tier:
-			credits -= floorf(KINDS[kind].cost * pow(COST_GROWTH, bought[kind]) * _fx.get("cost:" + str(KINDS[kind].skill), 1.0))
-			bought[kind] += 1
-			_hire(kind)
-		out.append(n)
-	return out
+func _raise(kind: String, tier: int, recipe: String, at: Vector2, col: int, tall: Dictionary) -> Dictionary:
+	credits -= cost(kind)
+	var n := add_node(kind, at + Vector2(col * 400, tall.get(col, 0.0)))
+	tall[col] = tall.get(col, 0.0) + 200.0
+	if recipe != "":
+		n.recipe = recipe
+	while n.tier < tier:
+		credits -= grow_cost(kind, n.tier)
+		n.tier += 1
+	return n
 
 
-func _join_all(from: Array, to: Array) -> void:
-	for i in maxi(from.size(), to.size()):
-		var a: Dictionary = from[i % from.size()]
-		var b: Dictionary = to[i % to.size()]
-		if can_link(a, b) == "":
-			link(a, b)
+func _join(a: Dictionary, b: Dictionary) -> void:
+	if can_link(a, b) == "":
+		link(a, b)
 
 
 # ---------------- saving ----------------
@@ -1391,21 +1320,24 @@ func to_dict() -> Dictionary:
 	var ns := []
 	for n in nodes:
 		ns.append({"id": n.id, "kind": n.kind, "x": n.pos.x, "y": n.pos.y, "recipe": n.recipe, "tier": n.tier, "made": n.made})
-	return {"v": 2, "nodes": ns, "links": links.duplicate(true), "xp": xp.duplicate(), "cells": cells.duplicate(),
-		"lore": lore.keys(), "relics": relics.keys(), "slotted": slotted.duplicate(), "credits": credits, "insight": insight,
-		"played": played, "bought": bought.duplicate(), "cells_bought": cells_bought, "next_id": _next_id, "haste": haste,
+	return {"v": 3, "nodes": ns, "links": links.duplicate(true), "xp": xp.duplicate(),
+		"kept": kept.keys(), "guide": guide, "relics": relics.keys(), "slotted": slotted.duplicate(), "credits": credits,
+		"played": played, "next_id": _next_id, "haste": haste,
 		"coffers": coffers.duplicate(), "opened": opened.duplicate(), "orders": orders.duplicate(true), "orders_done": orders_done}
 
 
 ## Fills a fresh works from a save. Anything unknown is skipped.
 ## JSON turns every number into a float, so whole numbers are cast back.
 func from_dict(d: Dictionary) -> void:
+	var old := int(d.get("v", 1)) < 3
 	for n in d.get("nodes", []):
 		if KINDS.has(n.kind):
 			var m := {"id": int(n.id), "kind": n.kind, "pos": Vector2(n.x, n.y), "recipe": str(n.get("recipe", "")), "tier": int(n.get("tier", 1)), "made": float(n.get("made", 0.0))}
 			var rs := recipes_of(n.kind)
 			if not rs.has(m.recipe):
 				m.recipe = rs[0] if not rs.is_empty() else ""
+			if old and m.tier > 1:  # a tier used to add one building's work, now it doubles
+				m.tier = tier_for("", m.tier)
 			nodes.append(m)
 			_by_id[m.id] = m
 	for l in d.get("links", []):
@@ -1413,20 +1345,21 @@ func from_dict(d: Dictionary) -> void:
 			links.append({"id": int(l.id), "a": int(l.a), "b": int(l.b)})
 	for k in SKILLS:
 		xp[k] = float(d.get("xp", {}).get(k, 0.0))
-		cells[k] = int(d.get("cells", {}).get(k, 0))
 		_relevel(k)
-	for t in d.get("lore", []) + d.get("techs", []):
+	credits = float(d.get("credits", 0.0))
+	guide = int(d.get("guide", -1))
+	for t in d.get("kept", []) + d.get("lore", []) + d.get("techs", []):
 		var id: String = Data.OLD_LORE.get(t, t)
-		if Data.LORE.has(lore_skill(id)):
-			lore[id] = true
+		if Data.PERKS.has(perk_skill(id)) and not has_perk(id):
+			kept[id] = true
+	if old:
+		credits += _refund(d)
 	for r in d.get("relics", []):
 		if RELICS.has(r):
 			relics[r] = true
 	for r in d.get("slotted", []):
 		if relics.has(r):
 			slotted.append(r)
-	for k in bought:
-		bought[k] = int(d.get("bought", {}).get(k, 0))
 	for k in coffers:
 		coffers[k] = float(d.get("coffers", {}).get(k, 0.0))
 		opened[k] = int(d.get("opened", {}).get(k, 0))
@@ -1435,9 +1368,6 @@ func from_dict(d: Dictionary) -> void:
 		if ITEMS.has(o.item):
 			orders.append({"item": o.item, "need": float(o.need), "got": float(o.got), "gold": float(o.gold), "coffer": str(o.coffer)})
 	orders_done = int(d.get("orders_done", 0))
-	cells_bought = int(d.get("cells_bought", 0))
-	credits = float(d.get("credits", 0.0))
-	insight = float(d.get("insight", 0.0))
 	haste = float(d.get("haste", 0.0))
 	played = float(d.get("played", 0.0))
 	_next_id = int(d.get("next_id", 1))
@@ -1446,5 +1376,15 @@ func from_dict(d: Dictionary) -> void:
 	for l in links:
 		_next_id = maxi(_next_id, l.id + 1)
 	refresh_fx()
-	_trim_power()
 	fill_orders()
+
+
+## Gold back for what 1.4 took away: hired hands, lore that levels now give, and insight.
+func _refund(d: Dictionary) -> float:
+	var back := float(d.get("insight", 0.0)) * 10.0
+	for i in int(d.get("cells_bought", 0)):
+		back += 2.0e4 * pow(1.9, i)
+	for id in d.get("lore", []):
+		if Data.PERKS.has(perk_skill(id)) and not kept.has(id):
+			back += 600.0 * pow(10.0, Data.PERK_LV[int(id.right(1))] / 9.0)
+	return floorf(back)

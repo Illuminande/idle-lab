@@ -27,16 +27,17 @@ func _run() -> void:
 		await process_frame
 	if m.panels.open == "away":
 		await shot(out + "/a_away.png")
+		m.panels.close()
+		await shot(out + "/a_news.png")
 	m.panels.open = ""
 	m.fit()
 	await shot(out + "/a_fit.png")
 	m.zoom = 0.6
 	m.cam = Vector2(-40, -200)
 	await shot(out + "/a_mid.png")
-	for p in ["build", "plan", "lore", "orders", "relics", "skills"]:
+	for p in ["build", "plan", "orders", "relics", "skills"]:
 		m.panels.open = p
 		m.panels.tab = "crafting"
-		m.panels.picked = "crafting3"
 		m.panels.plan_item = "pie"
 		await shot(out + "/a_%s.png" % p)
 	m.panels.open = "node"

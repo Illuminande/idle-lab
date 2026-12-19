@@ -2,7 +2,7 @@ extends Node2D
 ## Idle Lab: the board, the skill strip and the tabs.
 ## Drag a building to move it, drag from its glowing point onto another building to join
 ## them, tap a line to cut it, tap a building to open it, drag empty space to pan, drop a
-## building on the tabs to tear it down. Tap the skill strip to share out hands.
+## building on the tabs to tear it down.
 
 const Lab = preload("res://scripts/lab.gd")
 const Data = preload("res://scripts/data.gd")
@@ -13,18 +13,33 @@ const Look = preload("res://scripts/look.gd")
 const Panels = preload("res://scripts/panels.gd")
 
 const BAR_H := 98.0
-const STRIP_H := 148.0
+const STRIP_H := 122.0
 const TRAY_H := 128.0
 const ZOOM_MIN := 0.12
 const ZOOM_MAX := 1.4
 const AUTOSAVE := 10.0
-const NAV := [["build", "Build", "t_build"], ["plan", "Plan", "t_plan"], ["lore", "Lore", "book"], ["orders", "Orders", "t_orders"], ["relics", "Relics", "gem"], ["menu", "Menu", "t_menu"]]
+const NAV := [["build", "Build", "t_build"], ["plan", "Plan", "t_plan"], ["orders", "Orders", "t_orders"], ["relics", "Relics", "gem"], ["menu", "Menu", "t_menu"]]
 const NS := Lab.NODE_SIZE
 const PORT_R := 14.0
 const PORT_HIT := 48.0
 const WIRE_HIT := 46.0
 const CUT_R := 46.0
-const GRID := 20.0
+const GRID := 40.0
+const LAND := 0.2          # seconds a building takes to drop into place
+const PLAN_AT := 12        # total level that brings the planner
+const GUIDE_H := 132.0
+## The tutorial. _guide_done() says when each step is over, _guide_mark() draws the pointer.
+const GUIDE := [
+	"This Mine digs copper ore. Drag from its glowing point onto the Smelter.",
+	"The Smelter makes bars. Drag from its point onto the Market to sell them.",
+	"Gold is coming in. Open Build and put up a second Mine.",
+	"A building works as soon as it is joined. Drag from the new Mine to the Smelter.",
+	"Two lines in make it run 1.5x. Two lines of equal length make it 2x. Drag the new Mine onto the outline.",
+	"Harmony! Now tap the Smelter to look inside.",
+	"Double it, or double everything it is joined to. Most of your gold goes here. Tap outside when you have seen it.",
+	"Work earns levels, and levels bring new buildings and bonuses by themselves. Tap the rings at the top.",
+	"People order goods and pay extra, often with a coffer. Open Orders.",
+	"That is all of it. New skills open as your levels add up, and work goes on while you are away."]
 const TAP_MOVE := 20.0
 
 const TEXT := Look.TEXT
@@ -68,7 +83,7 @@ var testing := false       # on a throwaway copy of the lab
 var speed_up := 1
 var glow := {}             # skill -> seconds of level-up glow left
 
-var mode := ""          # "", "node", "wire", "pan", "tray", "strip", "panel", "fit", "pinch", "done"
+var mode := ""          # "", "node", "wire", "pan", "tray", "strip", "guide", "panel", "fit", "pinch", "done"
 var touch_idx := -1
 var press_pos := Vector2.ZERO
 var last := Vector2.ZERO
@@ -90,6 +105,7 @@ var seen := {}            # what the board shows, worked out once per change of 
 var seen_stamp := -1
 var seen_lab = null
 var was_lifting := false
+var seen_at := Vector2.ZERO  # where the building being dragged was then
 var seen_round := 0       # goes up whenever `seen` is worked out again
 var pop_t := 0.0
 var ways := {}            # line id -> its path, goods and colours
@@ -98,6 +114,12 @@ var marks := {}           # tabs with something to do
 var look_t := 0.0         # seconds until advice and marks are looked at again
 var awake := 2.0
 var icon_tex := {}
+var landing := {}         # building id -> seconds until it hits the ground
+var puffs: Array = []     # {pos, t}
+var shake := 0.0
+var practice := false     # the tutorial, on a works of its own
+var tabs_seen := {}
+var tabs_lab = null
 var draw_ms := 0.0         # how long the last draw took, for the tests
 var was_in_step := {}   # machines already in step when the current drag began
 
@@ -134,7 +156,7 @@ func _notification(what: int) -> void:
 	match what:
 		NOTIFICATION_WM_GO_BACK_REQUEST:  # Android back: close the panel, then the game
 			if panels.open != "":
-				panels.open = ""
+				panels.close()
 			else:
 				save_game()
 				get_tree().quit()
@@ -172,9 +194,15 @@ func load_game() -> void:
 	var d: Dictionary = Save.read(save_path())
 	if d.is_empty():
 		lab.start()
+		fit(lab.nodes + [{"pos": Vector2(40, 640)}])
 		return
 	lab.from_dict(d.lab)
 	_catch_up(now() - float(d.get("saved_at", now())))
+	if int(d.lab.get("v", 1)) < 3:
+		if panels.open == "away":
+			panels.after = "news"
+		else:
+			panels.open = "news"
 
 
 func _catch_up(seconds: float) -> void:
@@ -198,6 +226,7 @@ func start_test() -> void:
 
 func end_test() -> void:
 	testing = false
+	practice = false
 	speed_up = 1
 	panels.open = ""
 	toast_t = 0.0
@@ -208,27 +237,16 @@ func panel_action(act: String, arg) -> void:
 	var err := ""
 	match act:
 		"close":
+			panels.close()
+		"guide_on":
+			start_test()
+			practice = true
+			lab = Lab.new()
+			lab.start()
 			panels.open = ""
-		"power":
-			err = lab.shift_power(arg[0], arg[1])
-		"share":
-			lab.share_hands()
-			say("Every hand has work, as evenly as it goes.", GOLD)
-		"cell":
-			if lab.buy_cell():
-				say("One more hand. Place it with a + button.", GOLD)
-			else:
-				err = "You need %s gold to hire another hand." % fmt(lab.cell_cost())
+			fit(lab.nodes + [{"pos": Vector2(40, 640)}])
 		"tab":
 			panels.tab = arg
-			panels.picked = ""
-		"pick":
-			panels.picked = arg
-		"learn":
-			err = lab.learn(arg)
-			if err == "":
-				say("You have learned %s." % Lab.lore_of(arg)[0], GOLD)
-				save_game()
 		"buy":
 			_buy(arg)
 		"recipe":
@@ -240,6 +258,16 @@ func panel_action(act: String, arg) -> void:
 					say("%s now. Lines it had no use for were cut." % Lab.recipe_name(arg), GOLD, 4.0)
 		"grow":
 			err = lab.upgrade(lab.node_by_id(arg))
+			if err == "":
+				landing[arg] = LAND * 0.5
+		"grow_line":
+			var line: Array = lab.line_of(lab.node_by_id(arg))
+			err = lab.grow_line(lab.node_by_id(arg))
+			if err == "":
+				for i in line.size():
+					landing[line[i].id] = LAND * 0.5 + i * 0.04
+				say("The whole line does twice the work.", GOLD)
+				save_game()
 		"plan_item":
 			panels.open = "plan"
 			panels.plan_item = arg
@@ -260,6 +288,8 @@ func panel_action(act: String, arg) -> void:
 			if err == "":
 				panels.open = ""
 				fit(lab.nodes.slice(before))
+				for i in range(before, lab.nodes.size()):
+					landing[lab.nodes[i].id] = LAND + (i - before) * 0.07
 				say("Built and joined. Even out its line lengths for harmony.", GOLD, 5.0)
 				save_game()
 		"claim":
@@ -279,6 +309,11 @@ func panel_action(act: String, arg) -> void:
 				panels.prize = got
 				panels.prize_t = 0.7
 				save_game()
+		"open_all":
+			panels.prize = lab.open_all(arg)
+			panels.prize["box"] = arg
+			panels.prize_t = 0.7
+			save_game()
 		"relic_pick":
 			panels.relic = arg
 		"relic":
@@ -306,8 +341,6 @@ func panel_action(act: String, arg) -> void:
 			else:
 				Save.erase(save_path())
 				panels.open = ""
-				cam = Vector2.ZERO
-				zoom = 1.0
 				load_game()
 				save_game()
 	if err != "":
@@ -353,11 +386,11 @@ func _process(delta: float) -> void:
 			var t := "%s is level %d." % [Lab.SKILLS[e.skill].name, e.lv]
 			if not e.new.is_empty():
 				t += " New: %s." % ", ".join(e.new)
-			if e.power > 0:
-				t += " %s more." % Panels.plural(e.power, "hand")
+			for id in e.perks:
+				t += " %s: %s." % [Lab.perk_name(id), Lab.perk_text(id)]
 			if e.slot:
 				t += " Another place for a relic is open."
-			say(t, GOLD, 4.0 if e.power > 0 or e.slot or not e.new.is_empty() else 2.2)
+			say(t, GOLD, 5.0 if not e.perks.is_empty() or e.slot or not e.new.is_empty() else 2.2)
 		elif e.k == "relic":
 			say("Relic found: %s. It is waiting in Relics." % Lab.RELICS[e.id].name, GOLD, 8.0)
 			save_game()
@@ -370,6 +403,8 @@ func _process(delta: float) -> void:
 		pops[i].t += delta
 		if pops[i].t > 1.0:
 			pops.remove_at(i)
+	_tick_landing(delta)
+	_tick_guide()
 	panels.prize_t -= delta
 	look_t -= delta
 	if look_t <= 0.0:
@@ -377,6 +412,7 @@ func _process(delta: float) -> void:
 		advice = _advice()
 		for x in NAV:
 			marks[x[0]] = _wants_look(x[0])
+		_tell_new_tabs()
 	pop_t += delta
 	if pop_t >= 1.5 and zoom > 0.4:
 		for n in lab.nodes:
@@ -398,6 +434,209 @@ func _process(delta: float) -> void:
 	toast_t -= delta
 	_lay()
 	queue_redraw()
+
+
+# ---------------- weight ----------------
+
+func _buzz(ms: int) -> void:
+	if OS.has_feature("mobile"):
+		Input.vibrate_handheld(ms)
+
+
+## Buildings come down one after another. Each hits with a thump, a shake and some dust.
+func _tick_landing(delta: float) -> void:
+	shake = maxf(0.0, shake - delta)
+	for id in landing.keys():
+		landing[id] -= delta
+		if landing[id] <= 0.0:
+			landing.erase(id)
+			var n = lab.node_by_id(id)
+			if n:
+				shake = 0.16
+				puffs.append({"pos": n.pos + Vector2(NS.x * 0.5, NS.y), "t": 0.0})
+				_buzz(28)
+	for i in range(puffs.size() - 1, -1, -1):
+		puffs[i].t += delta * 2.4
+		if puffs[i].t >= 1.0:
+			puffs.remove_at(i)
+
+
+# ---------------- the tutorial ----------------
+
+func guide_space() -> float:
+	return GUIDE_H + 14.0 if lab.guide >= 0 else 0.0
+
+
+func _guide_card() -> Rect2:
+	return Rect2(12, vs.y - tray - GUIDE_H - 8, vs.x - 24, GUIDE_H)
+
+
+func _guide_button() -> Rect2:
+	var r := _guide_card()
+	return Rect2(r.end.x - 124, r.end.y - 58, 112, 48)
+
+
+func _first(kind: String):
+	var out = null
+	for n in lab.nodes:
+		if n.kind == kind and (out == null or n.id < out.id):
+			out = n
+	return out
+
+
+## The newest mine that still has no line out, or just the newest.
+func _new_mine():
+	var out = null
+	for n in lab.nodes:
+		if n.kind == "vein" and (out == null or (lab.outs(n) == 0) and lab.outs(out) > 0 or (lab.outs(n) == 0) == (lab.outs(out) == 0) and n.id > out.id):
+			out = n
+	return out
+
+
+func _guide_done(step: int) -> bool:
+	var f = _first("forge")
+	match step:
+		0: return f != null and lab.feeders(f) > 0
+		1: return lab.links.any(func(l): return lab.node_by_id(l.a).kind == "forge" and lab.node_by_id(l.b).kind == "uplink")
+		2: return lab.count("vein") > 1
+		3: return f != null and lab.feeders(f) > 1
+		4: return f != null and lab.in_step(f) and mode != "node"
+		5: return panels.open == "node"
+		6: return panels.open != "node"
+		7: return panels.open == "skills"
+		8: return panels.open == "orders"
+	return false
+
+
+func _tick_guide() -> void:
+	if lab.guide < 0:
+		return
+	while lab.guide < GUIDE.size() - 1 and _guide_done(lab.guide):
+		lab.guide += 1
+		_buzz(15)
+
+
+func end_guide() -> void:
+	if practice:
+		end_test()
+		say("Back at your own works.", GOLD)
+		return
+	lab.guide = -1
+	save_game()
+
+
+## Where the new mine has to stand for both lines to be the same length.
+func _guide_spot() -> Vector2:
+	var f = _first("forge")
+	var a = _first("vein")
+	return Vector2(a.pos.x, f.pos.y * 2.0 - a.pos.y) if f and a else Vector2.ZERO
+
+
+## Points at what to touch next. Works out where that is from what is on the board.
+func _guide_mark() -> void:
+	var f = _first("forge")
+	var u = _first("uplink")
+	if f == null or u == null or _first("vein") == null:
+		return
+	var board_free: bool = panels.open == ""
+	match lab.guide:
+		0:
+			if board_free:
+				_ghost(screen(lab.out_port(_first("vein"))), screen(lab.in_port(f)))
+		1:
+			if board_free:
+				_ghost(screen(lab.out_port(f)), screen(lab.in_port(u)))
+		2:
+			if board_free:
+				_ring(nav_rect(0))
+			elif panels.open == "build":
+				for h in panels.hits:
+					if h.act == "tab" and h.arg == "mining" and panels.tab != "mining" or h.act == "buy" and h.arg == "vein":
+						_ring(h.rect)
+		3:
+			if board_free:
+				_ghost(screen(lab.out_port(_new_mine())), screen(lab.in_port(f)))
+		4:
+			if board_free:
+				var r := Rect2(screen(_guide_spot()), NS * zoom)
+				draw_rect(r, Color(GOLD, 0.12 + 0.1 * absf(sin(clock * 3.0))))
+				draw_rect(r, GOLD, false, 4.0)
+				var m2 = _new_mine()
+				if mode != "node" and m2:
+					_ghost(screen(m2.pos + NS * 0.5), r.get_center())
+		5:
+			if board_free:
+				_ring(Rect2(screen(f.pos), NS * zoom))
+		7:
+			_ring(Rect2(16, top - 124, 3 * (vs.x - 32) / Lab.SKILLS.size(), 112))
+		8:
+			for i in nav().size():
+				if nav()[i][0] == "orders":
+					_ring(nav_rect(i))
+
+
+func _ring(r: Rect2) -> void:
+	draw_rect(r.grow(4 + 5 * absf(sin(clock * 4.0))), GOLD, false, 5.0)
+
+
+## A fingertip that keeps showing the drag.
+func _ghost(a: Vector2, b: Vector2) -> void:
+	if mode != "" and mode != "done":
+		return
+	var t := fmod(clock, 1.8) / 1.3
+	var at := a.lerp(b, smoothstep(0.0, 1.0, clampf(t, 0.0, 1.0)))
+	draw_line(a, at, Color(GOLD, 0.8), 5.0)
+	draw_circle(at, 26, Color(TEXT, 0.35))
+	draw_circle(at, 15, TEXT)
+
+
+func _guide_draw() -> void:
+	if lab.guide < 0 or panels.open in ["away", "news"]:
+		return
+	_guide_mark()
+	var r := _guide_card()
+	draw_rect(r, Look.WELL)
+	draw_rect(Rect2(r.position, Vector2(8, r.size.y)), GOLD)
+	var t: String = GUIDE[lab.guide]
+	if lab.guide == 2 and lab.credits < lab.cost("vein"):
+		t = "Gold is coming in. A second Mine costs %s, so give it a moment." % fmt(lab.cost("vein"))
+	var rows := wrap_text(t, 22, r.size.x - 48)
+	for i in rows.size():
+		text(r.position + Vector2(28, 34 + i * 29), rows[i], 22, TEXT)
+	text(Vector2(r.position.x + 28, r.end.y - 18), "%d of %d" % [lab.guide + 1, GUIDE.size()], 18, DIM)
+	var b := _guide_button()
+	var last_one: bool = lab.guide == GUIDE.size() - 1
+	if last_one:
+		draw_rect(b, GOLD)
+	big(Vector2(b.position.x, b.position.y + 14), "Done" if last_one else "Skip", 21, Look.INK if last_one else DIM, 1, b.size.x)
+
+
+# ---------------- tabs ----------------
+
+## Only the tabs that are of use yet.
+func nav() -> Array:
+	return NAV.filter(func(x): return _tab_open(x[0]))
+
+
+func _tab_open(id: String) -> bool:
+	match id:
+		"plan":
+			return lab.guide < 0 and lab.total_level() >= PLAN_AT
+		"orders":
+			return lab.guide < 0 or lab.guide >= 8
+		"relics":
+			return not lab.relics.is_empty()
+	return true
+
+
+func _tell_new_tabs() -> void:
+	var now_open := {}
+	for x in nav():
+		now_open[x[0]] = true
+	if tabs_lab == lab and now_open.has("plan") and not tabs_seen.has("plan"):
+		say("Plan is open. Pick a good, and it builds every step of it for you.", GOLD, 7.0)
+	tabs_seen = now_open
+	tabs_lab = lab
 
 
 # ---------------- input ----------------
@@ -477,7 +716,7 @@ func fit(some: Array = lab.nodes) -> void:
 
 
 func fit_button() -> Rect2:
-	return Rect2(vs.x - 84, vs.y - tray - 84, 68, 68)
+	return Rect2(vs.x - 84, vs.y - tray - 84 - guide_space(), 68, 68)
 
 
 func _drop_held() -> void:
@@ -517,6 +756,9 @@ func _press(idx: int, p: Vector2) -> void:
 	finger = p
 	moved = false
 	held = null
+	if lab.guide >= 0 and not panels.open in ["away", "news"] and _guide_card().has_point(p):
+		mode = "guide"
+		return
 	if p.y < top:
 		mode = "strip"
 		return
@@ -576,7 +818,11 @@ func _drag(p: Vector2) -> void:
 				mode = "wire"
 		"node":
 			if moved:
-				held.pos = world(p) + grab_off
+				# it jumps from cell to cell under the finger
+				var at: Vector2 = (world(p) + grab_off).snapped(Vector2(GRID, GRID))
+				if at != held.pos:
+					held.pos = at
+					_buzz(6)
 		"pan":
 			if moved:
 				cam -= (p - last) / zoom
@@ -603,6 +849,9 @@ func _release(p: Vector2) -> void:
 		"cut":
 			if picked != null and p.distance_to(cut_button()) < CUT_R + 24:
 				_cut(picked)
+		"guide":
+			if not moved and _guide_button().grow(8).has_point(p):
+				end_guide()
 		"strip":
 			if not moved and p.y >= inset_top + BAR_H:
 				panels.show("skills")
@@ -614,9 +863,11 @@ func _release(p: Vector2) -> void:
 				fit()
 		"tray":
 			if not moved:
-				for i in NAV.size():
+				var tabs := nav()
+				for i in tabs.size():
 					if nav_rect(i).has_point(p):
-						panels.show(NAV[i][0])
+						panels.show(tabs[i][0])
+						break
 		"wire":
 			var t = node_at(wp)
 			if t == null:
@@ -648,7 +899,9 @@ func _release(p: Vector2) -> void:
 				var r: float = lab.scrap(held)
 				say("%s torn down (+%s gold)." % [nm, fmt(r)], GOLD)
 			else:
-				held.pos = held.pos.snapped(Vector2(GRID, GRID))
+				if _taken(held.pos, held):  # never on top of another
+					held.pos = free_spot(held.pos, Vector2(GRID, GRID), held)
+				landing[held.id] = LAND * 0.3
 				lab.dirty = true
 				_say_if_matched()
 		"pan", "pull":
@@ -685,28 +938,29 @@ func _buy(kind: String) -> void:
 	if n == null:
 		return
 	panels.open = ""
-	var sk: String = Lab.KINDS[kind].skill
-	var pw := lab.power_speed(sk)
-	if pw < 1.0 and not Lab.KINDS[kind].has("free"):
-		say("%s stands, but hands are short: %s runs at %d%%." % [lab.title(n), Lab.SKILLS[sk].name, roundi(pw * 100)], BAD, 4.0)
-	else:
-		say("%s stands ready. Tap it to choose its work." % lab.title(n), Color(Lab.SKILLS[sk].col), 2.8)
+	landing[n.id] = LAND
+	if Lab.has_out(n) or kind in ["uplink", "guildhall", "library", "tavern"]:
+		say("%s stands. Join it and it works." % lab.title(n), Color(Lab.SKILLS[Lab.KINDS[kind].skill].col), 2.8)
 
 
-## The open spot nearest the middle of the screen.
-func free_spot() -> Vector2:
-	var centre := world(Vector2(vs.x * 0.5, (top + vs.y - tray) * 0.5)) - NS * 0.5
+func _taken(at: Vector2, skip = null) -> bool:
+	var r := Rect2(at, NS)
+	return lab.nodes.any(func(n): return n != skip and r.intersects(Rect2(n.pos, NS)))
+
+
+## The open spot nearest to a place, the middle of the screen if none is given.
+func free_spot(near = null, pace := Vector2(160, 80), skip = null) -> Vector2:
+	var centre: Vector2 = near if near != null else world(Vector2(vs.x * 0.5, (top + vs.y - tray - guide_space()) * 0.5)) - NS * 0.5
 	for ring in 40:
 		var best = null
 		for x in range(-ring, ring + 1):
 			for y in range(-ring, ring + 1):
 				if maxi(absi(x), absi(y)) != ring:
 					continue
-				var at: Vector2 = (centre + Vector2(x * 150, y * 90)).snapped(Vector2(GRID, GRID))
-				var r := Rect2(at, NS).grow(20)
-				if lab.nodes.any(func(n): return r.intersects(Rect2(n.pos, NS))):
+				var at: Vector2 = (centre + Vector2(x, y) * pace).snapped(Vector2(GRID, GRID))
+				if best != null and at.distance_to(centre) >= best.distance_to(centre):
 					continue
-				if best == null or at.distance_to(centre) < best.distance_to(centre):
+				if not _taken(at, skip):
 					best = at
 		if best != null:
 			return best
@@ -763,7 +1017,8 @@ func _pick(wp: Vector2) -> void:
 
 
 func nav_rect(i: int) -> Rect2:
-	var w := (vs.x - 30.0 - 10.0 * (NAV.size() - 1)) / NAV.size()
+	var many := nav().size()
+	var w := (vs.x - 30.0 - 10.0 * (many - 1)) / many
 	return Rect2(15 + i * (w + 10), vs.y - tray + 12, w, 104)
 
 
@@ -785,10 +1040,11 @@ func _draw() -> void:
 func _lay() -> void:
 	_see()
 	var band := 0 if zoom <= 0.3 else 1 if zoom <= 0.4 else 2 if zoom < 0.5 else 3
-	board.position = -cam * zoom
+	board.position = -cam * zoom + (Vector2(randf_range(-1, 1), randf_range(-1, 1)) * shake * 40.0 if shake > 0.0 else Vector2.ZERO)
 	board.scale = Vector2(zoom, zoom)
-	if ground.key != [cam, zoom, vs]:
-		ground.key = [cam, zoom, vs]
+	var lift: bool = mode == "node" and moved
+	if ground.key != [cam, zoom, vs, lift]:
+		ground.key = [cam, zoom, vs, lift]
 		ground.queue_redraw()
 	if lines.key != [seen_round, band]:
 		lines.key = [seen_round, band]
@@ -805,7 +1061,11 @@ func _lay() -> void:
 		var sheet: Layer = sheets[n.id]
 		var v: Dictionary = seen[n.id]
 		var lifted: bool = held != null and held.id == n.id and mode == "node" and moved
-		sheet.position = n.pos
+		var up: float = landing.get(n.id, 0.0) / LAND  # 1 high above the floor, 0 down
+		var big_ := 1.0 + 0.45 * minf(up, 1.0) * minf(up, 1.0)
+		sheet.visible = up <= 1.0
+		sheet.scale = Vector2(big_, big_)
+		sheet.position = n.pos - NS * (big_ - 1.0) * 0.5 - (Vector2(0, 50) * up if up > 0.0 else Vector2.ZERO)
 		var key := [lab.stamp, band, mode == "wire", lifted, flash.has(n.id), v.note, v.title, n.recipe, n.tier, lab.get_instance_id()]
 		if sheet.key != key:
 			sheet.key = key
@@ -864,6 +1124,11 @@ func _paint() -> void:
 	if held and (mode == "wire" or (mode == "node" and moved)):
 		_lengths()
 
+	for d in puffs:
+		for i in 8:
+			var side := (i - 3.5) / 3.5
+			var at: Vector2 = d.pos + Vector2(side * (NS.x * 0.5 + 60 * d.t), -14 * d.t * (2 - absf(side)))
+			draw_rect(Rect2(at - Vector2(7, 7) * (1.0 - d.t), Vector2(14, 14) * (1.0 - d.t)), Color(DIM, 0.7 * (1.0 - d.t)))
 	for p in pops:
 		var a: float = 1.0 - p.t
 		Look.big(self, p.pos + Vector2(-60, -34 - p.t * 46), p.s, 26, Color(GOLD, a), 1, 120)
@@ -875,11 +1140,12 @@ func _paint() -> void:
 		draw_circle(at, CUT_R, BAD)
 		big(at - Vector2(CUT_R, 13), "Cut", 26, Look.INK, 1, CUT_R * 2)
 	_fit_button()
-	if panels.open == "" and mode in ["", "pan"]:
+	if panels.open == "" and mode in ["", "pan"] and lab.guide < 0:
 		_hint()
 	_top_bar()
 	_tray()
 	panels.draw()
+	_guide_draw()
 	if toast_t > 0 and toast != "":
 		_toast()
 
@@ -889,11 +1155,12 @@ func _see() -> void:
 	if lab.dirty:
 		lab.solve()
 	var lifting: bool = mode == "node" and moved
-	if seen_lab == lab and seen_stamp == lab.stamp and seen.size() == lab.nodes.size() and ways.size() == lab.links.size() and not lifting and not was_lifting:
+	if seen_lab == lab and seen_stamp == lab.stamp and seen.size() == lab.nodes.size() and ways.size() == lab.links.size() and lifting == was_lifting and (not lifting or held.pos == seen_at):
 		return
 	seen_stamp = lab.stamp
 	seen_lab = lab
 	was_lifting = lifting
+	seen_at = held.pos if lifting else Vector2.ZERO
 	seen_round += 1
 	seen = {}
 	var counts := {}
@@ -936,31 +1203,20 @@ func _out_col(n: Dictionary) -> Color:
 
 ## One line of advice, for whatever most needs doing.
 func _advice() -> String:
-	var t := ""
-	var fed := func(kind: String) -> int:
-		var most := 0
-		for n in lab.nodes:
-			if n.kind == kind:
-				most = maxi(most, lab.feeders(n))
-		return most
-	if fed.call("forge") == 0 and lab.total_level() < 12:
-		t = "Drag from a Mine's glowing point onto the Smelter."
-	elif fed.call("uplink") == 0 and lab.total_level() < 12:
-		t = "Now drag from the Smelter to the Market."
-	elif fed.call("forge") == 1 and lab.total_level() < 12:
-		t = "Join the second Mine too. Two lines in make the Smelter run faster."
-	elif lab.orders.any(func(o): return o.got >= o.need):
-		t = "An order is filled. Collect it in Orders."
-	elif lab.power_spare() > 0 and Lab.SKILLS.keys().any(func(k): return lab.cells[k] < lab.want(k)):
-		t = "You have %s. Tap the skills above to share them out." % Panels.plural(lab.power_spare(), "spare hand")
-	elif lab.nodes.size() == 4 and lab.credits >= lab.cost("vein"):
-		t = "You can afford a building. Open Build."
-	else:
-		for k in Lab.SKILLS:
-			if lab.skill_open(k) and Lab.SKILLS[k].opens > 0 and lab.want(k) == 0:
-				t = "%s is open. Raise its first building, or let Plan work one out." % Lab.SKILLS[k].name
-				break
-	return t
+	if lab.orders.any(func(o): return o.got >= o.need):
+		return "An order is filled. Collect it in Orders."
+	for k in Lab.SKILLS:
+		if lab.skill_open(k) and not lab.nodes.any(func(n): return Lab.KINDS[n.kind].skill == k):
+			return "%s is open. Raise its first building%s." % [Lab.SKILLS[k].name, ", or let Plan do it" if _tab_open("plan") else ""]
+	var looked := {}
+	for n in lab.nodes:
+		if Lab.KINDS[n.kind].mode != "market" or looked.has(n.id) or lab.feeders(n) == 0:
+			continue
+		for q in lab.line_of(n):
+			looked[q.id] = true
+		if lab.credits >= lab.line_cost(n):
+			return "You can double the line into %s. Tap it." % lab.title(n)
+	return ""
 
 
 func _hint() -> void:
@@ -972,22 +1228,30 @@ func _hint() -> void:
 		text(r.position + Vector2(18, 28), t, 20, TEXT, 0, r.size.x - 24)
 
 
-## Flagstones, laid in courses with the joints staggered. Fixed to the world, so they pan.
+## Flagstones, their joints on the grid that buildings snap to. The cells show while you drag.
 func _floor(g: CanvasItem) -> void:
 	g.draw_rect(Rect2(Vector2.ZERO, vs), Look.ROOM)
 	if zoom < 0.4:
 		return  # too fine to see from up here
 	var view := Rect2(cam, vs / zoom)
-	var row := floori(view.position.y / 140.0)
-	while row * 140.0 < view.end.y:
-		var y0 := (row * 140.0 - cam.y) * zoom
+	if mode == "node" and moved:
+		var x := snappedf(view.position.x, GRID)
+		while x < view.end.x:
+			g.draw_line(Vector2((x - cam.x) * zoom, 0), Vector2((x - cam.x) * zoom, vs.y), Color(Look.JOINT, 0.75), 1.5)
+			x += GRID
+		var y := snappedf(view.position.y, GRID)
+		while y < view.end.y:
+			g.draw_line(Vector2(0, (y - cam.y) * zoom), Vector2(vs.x, (y - cam.y) * zoom), Color(Look.JOINT, 0.75), 1.5)
+			y += GRID
+	var row := floori(view.position.y / 160.0)
+	while row * 160.0 < view.end.y:
+		var y0 := (row * 160.0 - cam.y) * zoom
 		g.draw_line(Vector2(0, y0), Vector2(vs.x, y0), Look.JOINT, 3.0)
-		var off := 130.0 if posmod(row, 2) == 1 else 0.0
-		var i := floori((view.position.x - off) / 260.0)
-		while i * 260.0 + off < view.end.x:
-			# no two flagstones are quite the same width
-			var x0 := (i * 260.0 + off + posmod(i * 37 + row * 53, 60) - 30 - cam.x) * zoom
-			g.draw_line(Vector2(x0, y0), Vector2(x0, y0 + 140.0 * zoom), Look.JOINT, 3.0)
+		var off := 120.0 if posmod(row, 2) == 1 else 0.0
+		var i := floori((view.position.x - off) / 240.0)
+		while i * 240.0 + off < view.end.x:
+			var x0 := (i * 240.0 + off - cam.x) * zoom
+			g.draw_line(Vector2(x0, y0), Vector2(x0, y0 + 160.0 * zoom), Look.JOINT, 3.0)
 			i += 1
 		row += 1
 
@@ -1084,9 +1348,9 @@ func _node(g: CanvasItem, id: int) -> void:
 			text_on(g, Vector2(x + 30, r.position.y + 74), line, 19, DIM)
 		else:
 			text_on(g, Vector2(x, r.position.y + 74), "%s/s%s" % [fmt(run, true), " weight" if kd.mode == "market" else ""], 19, DIM)
-		text_on(g, Vector2(x, r.position.y + 102), why if why != "" else "full tilt", 17, BAD if why in ["no hands", "not joined"] or why.begins_with("needs") else GOLD if why != "" else DIM, 0, w)
+		text_on(g, Vector2(x, r.position.y + 102), why if why != "" else "full tilt", 17, BAD if why == "not joined" or why.begins_with("needs") else GOLD if why != "" else DIM, 0, w)
 	if n.tier > 1:
-		var t := "×%d" % n.tier
+		var t := "×%d" % Lab.power(n.kind, n.tier)
 		var tw := Look.big_width(t, 18) + 14
 		g.draw_rect(Rect2(r.position.x + 56 - tw * 0.5, r.position.y + 98, tw, 28), Look.INK)
 		Look.big(g, Vector2(r.position.x + 56 - tw * 0.5, r.position.y + 103), t, 18, GOLD, 1, tw)
@@ -1169,18 +1433,18 @@ func _fit_button() -> void:
 func _top_bar() -> void:
 	var y := inset_top
 	draw_rect(Rect2(0, 0, vs.x, top), Look.ROOM)
-	draw_rect(Rect2(0, top - 6, vs.x, 6), BAD if testing else Look.JOINT)
+	draw_rect(Rect2(0, top - 6, vs.x, 6), GOLD if practice else BAD if testing else Look.JOINT)
 	var rate := "+%s/s" % fmt(lab.rate, true)
 	var rw := Look.big_width(rate, 30)
 	big(Vector2(26, y + 20), fmt(lab.credits), 66, TEXT, 0, vs.x - 52 - rw - 30)
 	big(Vector2(26, y + 56), rate, 30, GOLD, 2, vs.x - 52)
 	if testing:
-		text(Vector2(26, y + 42), "TEST %dx · %s" % [speed_up, dur(lab.played)], 20, BAD, 2, vs.x - 52)
+		text(Vector2(26, y + 42), "practice" if practice else "TEST %dx · %s" % [speed_up, dur(lab.played)], 20, GOLD if practice else BAD, 2, vs.x - 52)
 
 	# one stone per skill: the ring is the way to the next level
 	var w := (vs.x - 32.0) / Lab.SKILLS.size()
 	var i := 0
-	for k in Lab.SKILLS:
+	for k in lab.shown_skills():
 		var c := Vector2(16 + (i + 0.5) * w, y + 136)
 		var col := Color(Lab.SKILLS[k].col)
 		if glow.has(k):
@@ -1194,25 +1458,6 @@ func _top_bar() -> void:
 			icon("lock", c - Vector2(12, 12), 3, Look.WELL.lightened(0.2))
 			big(Vector2(c.x - w * 0.5, y + 182), "at %d" % Lab.SKILLS[k].opens, 17, DIM, 1, w)
 		i += 1
-	_cells(Rect2(26, y + 213, vs.x - 52, 20))
-
-
-## Everyone who works here, one block each, coloured by the skill they are on.
-func _cells(r: Rect2) -> void:
-	draw_rect(r.grow(4), Look.SLAB)
-	big(r.position + Vector2(6, 3), "HANDS", 14, TEXT)
-	var total: int = maxi(1, lab.power_total())
-	var x0 := r.position.x + 76
-	var w := minf(30.0, (r.end.x - x0) / total)
-	var gap := 3.0 if w > 8.0 else 1.0 if w > 3.0 else 0.0
-	var i := 0
-	for k in Lab.SKILLS:
-		for j in lab.cells[k]:
-			draw_rect(Rect2(x0 + i * w, r.position.y + 2, w - gap, r.size.y - 4), Color(Lab.SKILLS[k].col))
-			i += 1
-	if i < total:
-		var blink := 0.35 + 0.45 * absf(sin(clock * 2.0))
-		draw_rect(Rect2(x0 + i * w, r.position.y + 2, (total - i) * w - gap, r.size.y - 4), Color(TEXT, blink), false, 2.0)
 
 
 func _tray() -> void:
@@ -1225,14 +1470,15 @@ func _tray() -> void:
 		big(Vector2(0, y0 + 24), "Tear down %s" % seen[held.id].title, 32, Look.INK if over else TEXT, 1, vs.x)
 		text(Vector2(0, y0 + 92), "Drop it here. Half its price comes back.", 21, Look.INK if over else DIM, 1, vs.x)
 		return
-	for i in NAV.size():
+	var tabs := nav()
+	for i in tabs.size():
 		var r := nav_rect(i)
-		var id: String = NAV[i][0]
+		var id: String = tabs[i][0]
 		var now_open: bool = panels.open == id
 		if now_open:
 			draw_rect(r, GOLD)
-		icon(NAV[i][2], Vector2(r.get_center().x - 16, r.position.y + 16), 4, Look.INK if now_open else TEXT)
-		big(Vector2(r.position.x, r.position.y + 62), NAV[i][1], 20, Look.INK if now_open else TEXT, 1, r.size.x)
+		icon(tabs[i][2], Vector2(r.get_center().x - 16, r.position.y + 16), 4, Look.INK if now_open else TEXT)
+		big(Vector2(r.position.x, r.position.y + 62), tabs[i][1], 20, Look.INK if now_open else TEXT, 1, r.size.x)
 		if not now_open and marks.get(id, false):
 			draw_rect(Rect2(r.position.x + r.size.x * 0.5 - 22, r.end.y - 12, 44, 5), GOLD)
 
@@ -1240,8 +1486,6 @@ func _tray() -> void:
 ## Marks a tab that has something to do.
 func _wants_look(id: String) -> bool:
 	match id:
-		"lore":
-			return Data.LORE.keys().any(func(k): return range(10).any(func(i): return lab.lore_block(k + str(i)) == ""))
 		"orders":
 			return lab.orders.any(func(o): return o.got >= o.need) or lab.coffers.values().any(func(c): return c >= 1.0)
 		"relics":
@@ -1255,7 +1499,7 @@ func _toast() -> void:
 	var lines := wrap_text(toast, 22, w - 52)
 	var h := 26.0 + lines.size() * 30
 	var y: float = panels.rect().end.y + 10 if panels.open != "" else top + 16.0
-	if y > vs.y - tray - h - 12:
+	if y > vs.y - tray - guide_space() - h - 12:
 		y = top + 4.0  # no room below a tall panel, so over its title
 	var r := Rect2(26, y, w, h)
 	draw_rect(r, Color(Look.WELL.lightened(0.06), a))

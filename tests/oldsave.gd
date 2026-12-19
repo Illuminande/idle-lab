@@ -9,10 +9,23 @@ func _init() -> void:
 	var lab := Lab.new()
 	lab.from_dict(d)
 	var bad := 0
-	for pair in [["credits", is_equal_approx(lab.credits, d.credits)], ["xp", d.xp.keys().all(func(k): return is_equal_approx(lab.xp[k], d.xp[k]))],
+	for pair in [["credits", lab.credits >= d.credits], ["xp", d.xp.keys().all(func(k): return is_equal_approx(lab.xp[k], d.xp[k]))],
 			["machines", lab.nodes.size() == d.nodes.size()], ["wires", lab.links.size() == d.links.size()],
-			["techs", lab.lore.size() == d.techs.size()], ["finds", lab.relics.size() == d.relics.size() and lab.slotted.size() == d.slotted.size()],
+			["techs", d.techs.all(func(t): return lab.has_perk(Lab.Data.OLD_LORE.get(t, t)))], ["finds", lab.relics.size() == d.relics.size() and lab.slotted.size() == d.slotted.size()],
 			["1.1.0 fields", lab.nodes[0].made == 5.0 and not lab.nodes[0].has("name")]]:
+		print("PASS " if pair[1] else "FAIL ", pair[0])
+		bad += 0 if pair[1] else 1
+	# a 1.3.0 works: tiers, hands and lore turn into something no worse
+	var d3 := d.duplicate(true)
+	d3.v = 2
+	d3.erase("techs")
+	for n in d3.nodes:
+		n.tier = 5
+	d3.merge({"cells_bought": 3, "insight": 100.0, "lore": ["mining0", "forging9"]}, true)
+	var l3 := Lab.new()
+	l3.from_dict(d3)
+	for pair in [["tiers no weaker", l3.nodes.all(func(n): return Lab.power(n.kind, n.tier) >= 5.0)], ["hands paid back", l3.credits >= d.credits + 130000.0],
+			["early lore kept", l3.has_perk("forging9") and l3.kept.size() == 1], ["no tutorial forced", l3.guide == -1]]:
 		print("PASS " if pair[1] else "FAIL ", pair[0])
 		bad += 0 if pair[1] else 1
 	var before := lab.credits
