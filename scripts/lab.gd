@@ -801,7 +801,6 @@ func _pass() -> void:
 	met = {}
 	var fav := {}       # id -> {good: rate} handed over by neighbours the round before
 	var gives := {}     # id -> its lanes
-	var by_road := {}   # id -> what its lines took the round before; the rest is free for neighbours
 	for l in lanes:
 		gives.get_or_add(l.a, []).append(l)
 	for n in order:
@@ -825,6 +824,8 @@ func _pass() -> void:
 		var handed := {}  # id -> how much of its own make went next door
 		carry = {}
 		run = {}
+		for l in lanes:
+			l.rate = 0.0
 		for n in order:
 			got[n.id] = {}
 			load_[n.id] = 0.0
@@ -844,13 +845,15 @@ func _pass() -> void:
 				run[n.id] = r
 				push[rc.out] = r * make_yield(n)
 				if gives.has(n.id):
-					handed[n.id] = _hand_over(maxf(push[rc.out] * NEXT_DOOR, push[rc.out] - by_road.get(n.id, 0.0)), gives[n.id], got, fresh)
+					handed[n.id] = _hand_over(push[rc.out] * (1.0 if outl[n.id].is_empty() else NEXT_DOOR), gives[n.id], got, fresh)
 					push[rc.out] -= handed[n.id]
 			elif mode in ["finish", "hub"]:
 				for key in got[n.id]:
 					push[_through(n, key)] = push.get(_through(n, key), 0.0) + got[n.id][key]
 			for key in push:
-				_deal(push[key], key, outl[n.id], got, load_, lim)
+				var over := _deal(push[key], key, outl[n.id], got, load_, lim)
+				if gives.has(n.id) and over > 1e-9:  # the lines are full, so the rest goes next door
+					handed[n.id] += _hand_over(over, gives[n.id], got, fresh)
 		# backward
 		var used := {}    # id -> {key: share of what arrived that was used}
 		for oi in range(order.size() - 1, -1, -1):
@@ -868,7 +871,6 @@ func _pass() -> void:
 			if mode == "craft":
 				var rc: Dictionary = RECIPES[n.recipe]
 				var r: float = run[n.id]
-				by_road[n.id] = took.get(rc.out, 0.0)
 				if n.kind != "lodge":
 					r = minf(r, (took.get(rc.out, 0.0) + handed.get(n.id, 0.0)) / make_yield(n))
 				run[n.id] = r
@@ -923,8 +925,6 @@ func _met(n: Dictionary, by_line: Dictionary, by_hand: Dictionary) -> Dictionary
 func _hand_over(amount: float, to: Array, got: Dictionary, fresh: Dictionary) -> float:
 	var left := amount
 	var open := to
-	for l in to:
-		l.rate = 0.0
 	for turn in 4:
 		if left <= 1e-9 or open.is_empty():
 			break
@@ -944,13 +944,14 @@ func _hand_over(amount: float, to: Array, got: Dictionary, fresh: Dictionary) ->
 	return amount - left
 
 
-func _deal(amount: float, key: String, out_links: Array, got: Dictionary, load_: Dictionary, lim: Dictionary) -> void:
+## Shares goods out among the lines. Returns what none of them had room for.
+func _deal(amount: float, key: String, out_links: Array, got: Dictionary, load_: Dictionary, lim: Dictionary) -> float:
 	var left := amount
 	var k := split_key(key)
 	var open := out_links.filter(func(l): return accepts(_by_id[l.b], key))
 	for turn in 4:
 		if left <= 1e-9 or open.is_empty():
-			return
+			break
 		var share := left / open.size()
 		var still := []
 		for l in open:
@@ -977,6 +978,7 @@ func _deal(amount: float, key: String, out_links: Array, got: Dictionary, load_:
 			if room > share:
 				still.append(l)
 		open = still
+	return left
 
 
 func _explain(outl: Dictionary) -> void:
