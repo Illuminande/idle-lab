@@ -1,6 +1,7 @@
 extends SceneTree
-## Dev-only: checks the fast-forward maths against the animated sim, and save round trips.
+## Headless checks of the rules: rates, limits, saves, orders, coffers and the planner.
 const Lab = preload("res://scripts/lab.gd")
+const Data = preload("res://scripts/data.gd")
 const Save = preload("res://scripts/save.gd")
 var fails := 0
 
@@ -11,80 +12,183 @@ func check(ok: bool, what: String) -> void:
 		fails += 1
 
 
-func lab_of(v: int, f: int, u: int, power: Array, seed_i: int):
+func works(levels := 99) -> Object:
 	var lab = Lab.new()
-	seed(seed_i)
-	for i in v: lab.add_node("vein", Vector2(0, i * 160))
-	for i in f: lab.add_node("forge", Vector2(350, i * 160))
-	for i in u: lab.add_node("uplink", Vector2(700, i * 160))
-	for a in lab.nodes:
-		for k in 30:
-			var b = lab.nodes[randi() % lab.nodes.size()]
-			if lab.can_link(a, b) == "": lab.link(a, b)
-	lab.cells = {"mining": power[0], "forging": power[1], "uploading": power[2]}
+	lab.rng.seed = 5
+	for k in lab.xp:
+		lab.xp[k] = Lab.xp_for(levels)
+		lab._lv[k] = levels
 	return lab
 
 
+## Full hands, no level bonus: rates are then easy to work out by hand.
+func put(lab, kind: String, recipe := "", tier := 1) -> Dictionary:
+	var n = lab.add_node(kind, Vector2(lab.nodes.size() * 400, lab.nodes.size() * 37))
+	if recipe != "":
+		n.recipe = recipe
+	n.tier = tier
+	return n
+
+
+func near(a: float, b: float) -> bool:
+	return absf(a - b) <= maxf(0.002, absf(b) * 0.02)
+
+
 func _initialize() -> void:
-	for c in [[2, 1, 1, [2, 1, 1]], [6, 3, 1, [6, 3, 1]], [8, 3, 2, [4, 3, 2]], [4, 5, 2, [8, 5, 1]], [10, 6, 1, [10, 6, 1]]]:
-		var a = lab_of(c[0], c[1], c[2], c[3], 7 + c[0])
-		var b = lab_of(c[0], c[1], c[2], c[3], 7 + c[0])
-		for i in 1200: a.step(0.05)  # warm up so buffers are settled
-		for lab in [a, b]:
-			lab.credits = 0.0
-			for k in lab.xp:
-				lab.xp[k] = 0.0
-				lab._lv[k] = 1
-		for i in 24000: a.step(0.05)
-		b.advance(1200.0)
-		var worst := 0.0
-		for k in a.xp: worst = maxf(worst, absf(a.xp[k] - b.xp[k]) / maxf(50.0, a.xp[k]))
-		worst = maxf(worst, absf(a.credits - b.credits) / maxf(50.0, a.credits))
-		check(worst < 0.06, "%s animated %.0f cr vs jumped %.0f cr, worst gap %.1f%%" % [c, a.credits, b.credits, worst * 100])
+	# tables hang together
+	var bad := []
+	for r in Data.RECIPES:
+		var rc: Dictionary = Data.RECIPES[r]
+		if not Data.KINDS.has(rc.kind) or not (Data.ITEMS.has(rc.out) or Data.COFFERS.has(rc.out)):
+			bad.append(r)
+		var into := 0.0
+		for i in rc.in:
+			if not Data.ITEMS.has(i):
+				bad.append(r)
+			else:
+				into += Data.ITEMS[i][1] * rc.in[i]
+		if Data.ITEMS.has(rc.out) and Data.ITEMS[rc.out][1] <= into and r != "charcoal":
+			bad.append("%s loses money" % r)
+	for s in Data.LORE:
+		if Data.LORE[s].size() != 10:
+			bad.append(s)
+	check(bad.is_empty(), "tables are sound %s" % [bad])
+	print("INFO %d buildings, %d recipes, %d goods, %d lore, %d relics" % [Data.KINDS.size(), Data.RECIPES.size(), Data.ITEMS.size(), Data.LORE.size() * 10, Data.RELICS.size()])
 
-	# save round trip
-	var p := "user://test_logic.json"
-	Save.erase(p)
-	check(Save.read(p).is_empty(), "no save reads as empty")
-	var s = lab_of(5, 3, 2, [5, 3, 2], 3)
-	s.advance(5000.0)
-	s.techs["veins1"] = true
-	s.relics["prism"] = true
-	s.toggle_relic("prism")
-	check(Save.write(p, s, 1000.5), "save written")
+	# rates by hand, at level 1 with full hands
+	var a = Lab.new()
+	var m1 := put(a, "vein")
+	var f := put(a, "forge")
+	var s := put(a, "uplink")
+	a.link(m1, f)
+	a.link(f, s)
+	a.cells = {"mining": 1, "forging": 1, "uploading": 1, "farming": 0, "crafting": 0, "cooking": 0, "scholarship": 0, "delving": 0}
+	a.solve()
+	check(near(a.run[m1.id], 1.0) and near(a.run[f.id], 0.5) and near(a.rate, 5.0), "one mine, one smelter: 5 gold/s (%.2f)" % a.rate)
+	var m2 := put(a, "vein")
+	a.cells.mining = 2
+	a.link(m2, f)
+	a.solve()
+	check(near(a.run[f.id], 0.75) and near(a.run[m1.id] + a.run[m2.id], 1.5), "two mines back up behind a 1.5x smelter (%.2f)" % a.run[f.id])
+	a.unlink(a.links[1].id)
+	a.solve()
+	check(a.rate == 0.0 and a.run[m1.id] == 0.0, "with no way out everything stops")
+
+	# steel: coal shared between two smelters, iron the bottleneck
+	var b = works(50)
+	b.cells_bought = 500
+	var ore := put(b, "vein", "iron_ore", 6)
+	var coal := put(b, "vein", "coal", 6)
+	var ir := put(b, "forge", "iron", 6)
+	var st := put(b, "forge", "steel", 4)
+	var sh := put(b, "uplink", "", 8)
+	b.link(ore, ir)
+	b.link(coal, ir)
+	b.link(coal, st)
+	b.link(ir, st)
+	b.link(st, sh)
+	b.share_hands()
+	b.solve()
+	check(near(b.run[ir.id], b.run[st.id] * 2.0), "steel eats the iron made (%.2f and %.2f)" % [b.run[ir.id], b.run[st.id]])
+	check(near(b.run[ore.id], b.run[ir.id] * 2.0) and near(b.run[coal.id], b.run[ir.id] + b.run[st.id] * 2.0), "ore and coal dug match what is used")
+	check(b.run.keys().all(func(id): return b.run[id] <= b.full[id] * 1.001), "nothing runs past its limit")
+
+	# marks, the order they go in, and who buys
+	check(not Lab.accepts({"kind": "gilder", "recipe": ""}, "sword") and Lab.accepts({"kind": "gilder", "recipe": ""}, "sword|1"), "gilding needs polish")
+	check(not Lab.accepts({"kind": "engraver", "recipe": ""}, "sword|5"), "no engraving over gold")
+	check(not Lab.accepts({"kind": "polisher", "recipe": ""}, "sword|8"), "packed goods are done")
+	check(Lab.accepts({"kind": "guildhall", "recipe": ""}, "sword|1") and not Lab.accepts({"kind": "guildhall", "recipe": ""}, "sword"), "the guildhall wants finished goods")
+	check(near(Lab.split_key("sword|7")[2], 1500 * 1.6 * 2 * 3), "marks multiply value")
+
+	# a circle is refused
+	var h1 := put(b, "hub")
+	var h2 := put(b, "hub")
+	b.link(h1, h2)
+	check(b.can_link(h2, h1) != "", "no lines in a circle (%s)" % b.can_link(h2, h1))
+	check(b.can_link(ore, st) != "", "wrong goods refused (%s)" % b.can_link(ore, st))
+
+	# cheer
+	var c = works(50)
+	c.cells_bought = 20
+	var t := put(c, "tavern", "", 4)
+	var ba := put(c, "bakery", "bread", 8)
+	var mi := put(c, "mill", "flour", 8)
+	var fi := put(c, "field", "wheat", 12)
+	c.link(fi, mi)
+	c.link(mi, ba)
+	c.link(ba, t)
+	c.share_hands()
+	c.solve()
+	check(c.cheer_bonus > 0.1, "bread brings cheer (+%d%%)" % roundi(c.cheer_bonus * 100))
+
+	# every good can be planned, built and sold at the rate asked for
+	var worst := 1.0
+	var worst_item := ""
+	var slow := 0.0
+	for item in Data.ITEMS:
+		var p = works(90)
+		p.credits = 1e30
+		p.cells_bought = 5000
+		var err: String = p.build_plan(item, 20.0, Vector2.ZERO)
+		if err != "":
+			check(false, "plan for %s: %s" % [item, err])
+			continue
+		p.share_hands()
+		var t0 := Time.get_ticks_usec()
+		p.solve()
+		slow = maxf(slow, (Time.get_ticks_usec() - t0) / 1000.0)
+		var ratio: float = p.sold.get(item, 0.0) * 3.0
+		if ratio < worst:
+			worst = ratio
+			worst_item = item
+	check(worst > 0.9, "every plan delivers (worst %s at %d%%)" % [worst_item, roundi(worst * 100)])
+	print("INFO slowest solve %.1f ms" % slow)
+
+	# one jump or many, the same gold
+	var j1 = works(40)
+	j1.credits = 1e30
+	j1.cells_bought = 100
+	j1.build_plan("tools", 10.0, Vector2.ZERO)
+	j1.share_hands()
+	var j2 = Lab.new()
+	j2.from_dict(JSON.parse_string(JSON.stringify(j1.to_dict(), "", true, true)))
+	j1.credits = 0.0
+	j2.credits = 0.0
+	j1.advance(7200.0)
+	for i in 7200:
+		j2.step(1.0)
+	check(near(j1.credits, j2.credits), "jumping ahead matches playing (%.0f, %.0f)" % [j1.credits, j2.credits])
+
+	# coffers and orders
+	var got := {}
+	j1.coffers.coffer3 = 3000.0
+	for i in 3000:
+		var g = j1.open_coffer("coffer3")
+		got[g.what] = got.get(g.what, 0) + 1
+	check(got.size() == 5 and j1.relics.size() > 8, "coffers give everything on the list %s" % got)
+	var o: Dictionary = j1.orders[0]
+	o.got = o.need
+	var c0: float = j1.credits
+	j1.claim(0)
+	check(j1.credits > c0 and j1.orders.size() == 3, "an order pays and a new one comes")
+
+	# saves
+	var path := "user://test_logic.json"
+	Save.erase(path)
+	check(Save.read(path).is_empty(), "no save reads as empty")
+	check(Save.write(path, j1, 1000.5), "save written")
 	var r = Lab.new()
-	r.from_dict(Save.read(p).lab)
-	check(JSON.stringify(r.to_dict()) == JSON.stringify(s.to_dict()), "save loads back identical")
-	check(r.level("mining") == s.level("mining") and is_equal_approx(r.credit_rate(r.flow()), s.credit_rate(s.flow())), "same levels and income after loading")
-	Save.write(p, s, 2000.0)
-	var f := FileAccess.open(p, FileAccess.WRITE)
-	f.store_string("{broken")
-	f.close()
-	check(Save.read(p).get("saved_at", 0) == 1000.5, "a broken save falls back to the backup")
-	Save.erase(p)
-
-	# offline cap, backwards clock
-	var o = lab_of(2, 1, 1, [2, 1, 1], 9)
-	check(o.offline(-500).credits == 0, "a clock set backwards gives nothing")
-	var t0 := Time.get_ticks_msec()
-	var res: Dictionary = o.offline(10 * 86400.0)
-	check(res.counted == 86400.0, "ten days away counts as 24h")
-	print("INFO 24h catch-up took %d ms" % (Time.get_ticks_msec() - t0))
-
-	# relics and power
-	var q = Lab.new()
-	q.start()
-	check(q.toggle_relic("fuse") != "", "can't slot a relic you don't have")
-	q.relics = {"fuse": true, "ember": true}
-	q.toggle_relic("fuse")
-	q.credits = 1e9
-	for i in 9: q.buy("vein", Vector2.ZERO)
-	while q.shift_power("mining", 1) == "": pass
-	q.toggle_relic("ember")
-	check(q.power_spare() >= 0 and q.slotted == ["ember"], "swapping out the fuse gives its cells back")
-	check(q.research("chorus") != "", "tech needs its parent")
-	for n in q.nodes.duplicate(): q.scrap(n)
-	q.credits = 0
-	check(q.buy("vein", Vector2.ZERO) != null, "an empty lab can rebuild for free")
+	r.from_dict(Save.read(path).lab)
+	check(JSON.stringify(r.to_dict()) == JSON.stringify(j1.to_dict()), "save loads back identical")
+	Save.write(path, j1, 2000.0)
+	var fa := FileAccess.open(path, FileAccess.WRITE)
+	fa.store_string("{broken")
+	fa.close()
+	check(not Save.read(path).is_empty(), "a broken save falls back to the backup")
+	Save.erase(path)
+	var t1 := Time.get_ticks_msec()
+	var away: Dictionary = r.offline(10 * 86400.0)
+	check(away.counted == 86400.0, "ten days away counts as 24h")
+	print("INFO 24h catch-up took %d ms" % (Time.get_ticks_msec() - t1))
 	print("DONE fails=%d" % fails)
-	quit(1 if fails else 0)
+	quit(fails)

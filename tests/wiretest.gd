@@ -96,6 +96,11 @@ func _run() -> void:
 		await process_frame
 	var lab = main.lab
 	var NS: Vector2 = lab.NODE_SIZE
+	DisplayServer.window_set_vsync_mode(DisplayServer.VSYNC_DISABLED)
+	var bt := Time.get_ticks_usec()
+	for i in 20:
+		await process_frame
+	print("INFO first screen: %.1f ms a frame, drawing code %.1f" % [(Time.get_ticks_usec() - bt) / 20000.0, main.draw_ms])
 	var v1 = lab.nodes[0]
 	var v2 = lab.nodes[1]
 	var f = lab.nodes[2]
@@ -142,18 +147,19 @@ func _run() -> void:
 
 	# power panel: open from the strip, move cells, refuse when none are spare
 	tap(Vector2(100, main.top - 40))
-	check(main.panels.open == "power", "power panel opens")
+	check(main.panels.open == "skills", "skills panel opens")
+	await press("share")
 	while lab.power_spare() > 0:
 		if not await press("power", ["mining", 1]):
 			break
-	check(lab.power_speed("mining") > 1.0, "mining overclocked to %.2f" % lab.power_speed("mining"))
 	var cell0: int = lab.cells.uploading
 	await press("power", ["uploading", 1])
 	check(lab.cells.uploading == cell0, "no spare power refused (%s)" % main.toast)
 	if out_dir != "":
-		await shot(out_dir + "/02b_power.png")
+		await shot(out_dir + "/02b_skills.png")
+	var sp0: int = lab.power_spare()
 	await press("power", ["mining", -1])
-	check(lab.power_spare() == 1, "took a cell back")
+	check(lab.power_spare() == sp0 + 1, "took a cell back")
 	for i in 5:
 		await press("power", ["uploading", -1])
 	check(lab.cells.uploading == 0, "cells never go below zero")
@@ -169,11 +175,25 @@ func _run() -> void:
 	tap(Vector2(360, main.vs.y - main.tray - 20))
 	check(main.panels.open == "", "tapping outside closes the panel")
 
-	# buy a vein from the tray, then wire it into the forge
-	lab.credits = max(lab.credits, 200)
+	# buy a mine from the build list
+	lab.credits = max(lab.credits, 5000)
 	var n0: int = lab.nodes.size()
-	tap(main.button_rect(0).get_center())
-	check(lab.nodes.size() == n0 + 1, "bought a vein from the tray (%s)" % main.toast)
+	tap(main.nav_rect(0).get_center())
+	await press("tab", "mining")
+	if out_dir != "":
+		await shot(out_dir + "/02d_build.png")
+	await press("buy", "vein")
+	check(lab.nodes.size() == n0 + 1 and main.panels.open == "", "bought a mine (%s)" % main.toast)
+	# tap it open, change what it digs, make it bigger
+	tap(mid_of.call(lab.nodes[-1]))
+	check(main.panels.open == "node", "tapping a building opens it")
+	await press("recipe", "coal")
+	check(lab.nodes[-1].recipe == "copper_ore", "locked seam refused (%s)" % main.toast)
+	await press("grow", lab.nodes[-1].id)
+	check(lab.nodes[-1].tier == 2, "grown to tier 2")
+	if out_dir != "":
+		await shot(out_dir + "/02e_node.png")
+	main.panels.open = ""
 
 	# tap the middle of the forge -> uplink wire to cut it
 	var l = lab.links[2]
@@ -262,7 +282,7 @@ func _run() -> void:
 	_boot()
 	await process_frame
 	lab = main.lab
-	check(lab.links.size() == before_links and lab.credits > before_c + 10000, "reopened with %.0f more credits" % (lab.credits - before_c))
+	check(lab.links.size() == before_links and lab.credits > before_c + 5000, "reopened with %.0f more credits" % (lab.credits - before_c))
 	check(main.panels.open == "away", "welcome back card shows")
 	if out_dir != "":
 		await shot(out_dir + "/04_away.png")
@@ -277,20 +297,51 @@ func _run() -> void:
 	check(lab.credits > c2, "waking the phone pays for the time asleep")
 	main.panels.open = ""
 
-	# tech: buy one, refuse one
-	tap(main.nav_rect(1).get_center())
+	# lore: learn one, refuse one
+	tap(main.nav_rect(2).get_center())
+	await press("tab", "mining")
 	lab.credits = 1.0e6
-	await press("pick", "veins1")
-	await press("research", "veins1")
-	check(lab.techs.has("veins1"), "researched Deep Veins at mining %d" % lab.level("mining"))
-	await press("pick", "chorus")
+	await press("pick", "mining0")
+	await press("learn", "mining0")
+	check(lab.lore.has("mining0"), "learned lore at mining %d" % lab.level("mining"))
+	await press("pick", "mining9")
 	if out_dir != "":
-		await shot(out_dir + "/05_tech.png")
-	await press("research", "chorus")
-	check(not lab.techs.has("chorus"), "locked tech refused (%s)" % main.toast)
+		await shot(out_dir + "/05_lore.png")
+	await press("learn", "mining9")
+	check(not lab.lore.has("mining9"), "locked lore refused (%s)" % main.toast)
+
+	# plan copper and have it built
+	main.panels.open = ""
+	tap(main.nav_rect(1).get_center())
+	if out_dir != "":
+		await shot(out_dir + "/05b_goods.png")
+	await press("plan_item", "copper")
+	await press("plan_rate", 1)
+	if out_dir != "":
+		await shot(out_dir + "/05c_plan.png")
+	var n1: int = lab.nodes.size()
+	lab.credits = 1.0e8
+	await press("plan_build", "uplink")
+	check(lab.nodes.size() > n1 and main.panels.open == "", "the plan was built: %d more" % (lab.nodes.size() - n1))
+	if out_dir != "":
+		await shot(out_dir + "/05d_built.png")
+
+	# orders and coffers
+	tap(main.nav_rect(3).get_center())
+	lab.orders[0].got = lab.orders[0].need
+	lab.orders[0].coffer = "coffer1"
+	var cf: float = lab.coffers.coffer1
+	await press("claim", 0)
+	check(lab.coffers.coffer1 == cf + 1.0, "an order paid a coffer")
+	await press("open", "coffer1")
+	check(lab.opened.coffer1 == 1 and not main.panels.prize.is_empty(), "opened it: %s" % main.panels.prize)
+	main.panels.prize_t = 0.0
+	if out_dir != "":
+		await shot(out_dir + "/05e_orders.png")
+	main.panels.open = ""
 
 	# test mode leaves the real lab alone
-	tap(main.nav_rect(3).get_center())
+	tap(main.nav_rect(5).get_center())
 	var real_c: float = lab.credits
 	var real_xp: float = lab.xp.mining
 	await press("test_on")
@@ -306,12 +357,21 @@ func _run() -> void:
 	check(not main.testing and absf(main.lab.xp.mining - real_xp) < 200 and absf(main.lab.credits - real_c) < 5000, "the real lab came back unchanged")
 	lab = main.lab
 
+	main.panel_action("sample", null)
+	check(main.testing and main.lab.nodes.size() > 25, "the two-week works opens")
+	main.panel_action("test_off", null)
+	check(main.lab.nodes.size() < 12, "and closes again")
+	lab = main.lab
+
 	# relics
 	main.panels.open = ""
-	tap(main.nav_rect(2).get_center())
+	tap(main.nav_rect(4).get_center())
+	lab.slotted = []
 	lab.relics = {"prism": true, "fuse": true}
+	await press("relic_pick", "prism")
 	await press("relic", "prism")
 	check(lab.using("prism"), "slotted the prism")
+	await press("relic_pick", "fuse")
 	await press("relic", "fuse")
 	check(lab.slotted == ["fuse"], "one slot swaps")
 	if out_dir != "":
@@ -319,11 +379,12 @@ func _run() -> void:
 
 	# a big late-game lab
 	main.panels.open = ""
-	for k in Lab.TECHS:
-		lab.techs[k] = true
-	for k in lab.xp:
+	for k in Lab.SKILLS:
+		for i in 10:
+			lab.lore[k + str(i)] = true
 		lab._gain_xp(k, 4.0e8)
-	lab.credits = 1.0e12
+	lab.refresh_fx()
+	lab.credits = 1.0e30
 	for i in 28:
 		main._buy("vein")
 	for i in 14:
@@ -338,11 +399,13 @@ func _run() -> void:
 	check(over == 0, "%d machines placed without overlapping" % lab.nodes.size())
 	for a in lab.nodes:
 		for b2 in lab.nodes:
-			if lab.can_link(a, b2) == "":
+			if a.kind != b2.kind and lab.can_link(a, b2) == "":
 				lab.link(a, b2)
-	for k in lab.cells:
-		while lab.power_speed(k) < 1.0 and lab.shift_power(k, 1) == "":
-			pass
+	main.panels.plan_item = "armour"
+	main.panels.plan_rate = 8
+	for p in [["armour", 30.0], ["cloak", 40.0], ["pie", 40.0]]:
+		print("INFO plan ", p, lab.build_plan(p[0], p[1], Vector2(3000, lab.nodes.size() * 60)))
+	lab.share_hands()
 	main.fit()
 	main.toast_t = 0.0
 	var t0 := Time.get_ticks_usec()
@@ -353,8 +416,34 @@ func _run() -> void:
 	if out_dir != "":
 		await shot(out_dir + "/08_big.png")
 
+	Engine.max_fps = 0
+	for z in [0.2, 0.45, 0.8]:
+		main.zoom = z
+		main.cam = Vector2(0, 0)
+		for i in 3:
+			await process_frame
+		t0 = Time.get_ticks_usec()
+		for i in 20:
+			main.awake = 5.0
+			Engine.max_fps = 0
+			await process_frame
+		print("INFO zoom %.2f: frame %.1f ms, drawing code %.1f" % [z, (Time.get_ticks_usec() - t0) / 20000.0, main.draw_ms])
+	main.fit()
+	t0 = Time.get_ticks_usec()
+	for i in 20:
+		main.queue_redraw()
+		await process_frame
+	print("INFO big works frame with drawing: %.1f ms, drawing alone %.1f, %d buildings" % [(Time.get_ticks_usec() - t0) / 20000.0, main.draw_ms, lab.nodes.size()])
+	if out_dir != "":
+		for tabs in [["build", "cooking"], ["build", "delving"], ["plan", ""], ["skills", ""], ["orders", ""], ["lore", "farming"]]:
+			main.panels.open = tabs[0]
+			if tabs[1] != "":
+				main.panels.tab = tabs[1]
+			await shot(out_dir + "/09_%s%s.png" % tabs)
+	main.panels.open = ""
+
 	# erase needs two taps
-	tap(main.nav_rect(3).get_center())
+	tap(main.nav_rect(5).get_center())
 	await press("reset")
 	check(main.lab.nodes.size() > 10, "one tap doesn't erase")
 	await press("reset")
