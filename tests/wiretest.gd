@@ -233,6 +233,18 @@ func _run() -> void:
 	await press("grow", lab.nodes[-1].id)
 	lab.solve()
 	check(lab.nodes[-1].tier == 2 and is_equal_approx(lab.full[lab.nodes[-1].id], full0 * 2.0), "grown: twice the work")
+	# a fresh one goes back for its full price, after a second tap
+	var price1: float = lab.cost("uplink")
+	main._buy("uplink")
+	var wrong = lab.nodes[-1]
+	tap(mid_of.call(wrong))
+	await press("remove", wrong.id)
+	check(lab.node_by_id(wrong.id) != null, "one tap on Remove asks again")
+	if out_dir != "":
+		await shot(out_dir + "/02f_remove.png")
+	await press("remove", wrong.id)
+	check(lab.node_by_id(wrong.id) == null and main.toast.contains("+%d gold" % price1) and main.panels.open == "", "the second removes it, paid back in full (%s)" % main.toast)
+	main.panels.open = "node"
 	main.panels.node_id = f.id
 	var r0: float = lab.rate
 	lab.credits = 1.0e5

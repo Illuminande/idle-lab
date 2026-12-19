@@ -488,16 +488,21 @@ func grow_line(n: Dictionary) -> String:
 	return ""
 
 
+## What tearing it down brings: half, or all of it if it never did any work.
+func refund(n: Dictionary) -> float:
+	var back := cost(n.kind, -1)
+	for t in range(1, n.tier):
+		back += grow_cost(n.kind, t)
+	return back if n.made <= 0.0 and n.tier == 1 else floorf(back * SCRAP_REFUND)
+
+
 func scrap(n: Dictionary) -> float:
+	var back := refund(n)
 	for l in links.duplicate():
 		if l.a == n.id or l.b == n.id:
 			unlink(l.id)
 	nodes.erase(n)
 	_by_id.erase(n.id)
-	var back := cost(n.kind)
-	for t in range(1, n.tier):
-		back += grow_cost(n.kind, t)
-	back = floorf(back * SCRAP_REFUND)
 	credits += back
 	dirty = true
 	return back

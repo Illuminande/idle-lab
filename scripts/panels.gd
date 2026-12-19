@@ -26,6 +26,7 @@ var prize_t := 0.0
 var away := {}              # summary for the welcome card
 var after := ""             # panel to show once this one is closed
 var sure_reset := false
+var sure_remove := -1        # building whose Remove was tapped once
 
 
 func _init(main) -> void:
@@ -35,6 +36,7 @@ func _init(main) -> void:
 func show(which: String) -> void:
 	open = "" if open == which else which
 	sure_reset = false
+	sure_remove = -1
 	prize = {}
 
 
@@ -57,7 +59,7 @@ func height() -> float:
 		"skills":
 			return 80 + m.lab.shown_skills().size() * 116 + 60
 		"node":
-			return 760
+			return 830
 		"menu":
 			return 900
 		"news":
@@ -278,9 +280,12 @@ func _node(r: Rect2) -> void:
 		m.text(Vector2(x + 54, y + 31), "%s %s" % ["Takes" if l[2] == "in" else "Makes", Lab.key_name(l[0]).to_lower()], 20, m.TEXT)
 		m.text(Vector2(x, y + 31), l[1], 20, m.GOLD if l[2] == "out" else m.DIM, 2, w)
 		y += 50
+	var foot := r.end.y - 158
+	var back := "full price, %s gold, back" % m.fmt(lab.refund(n)) if n.made <= 0.0 and n.tier == 1 else "%s gold back" % m.fmt(lab.refund(n))
+	var sure: bool = sure_remove == n.id
+	_button(Rect2(x, r.end.y - 76, w, 58), "Tap again to remove it" if sure else "Remove this building: " + back, "remove", n.id, sure, 20, m.BAD)
 	if kd.has("free"):
 		return
-	var foot := r.end.y - 88
 	var price: float = lab.grow_cost(n.kind, n.tier)
 	var joined: Array = lab.line_of(n)
 	var all: float = lab.line_cost(n)
@@ -576,7 +581,7 @@ func _menu(r: Rect2) -> void:
 	y += 92
 	for l in ["Drag from a coloured point to another building to join them.",
 			"Tap a line to cut it, or pull its end off a building.",
-			"Drop a building on the bar below to sell it for half.",
+			"To remove a building, tap it and press Remove.",
 			"Work goes on while you're away, up to 24 hours."]:
 		m.text(Vector2(x, y + 12), l, 20, m.DIM)
 		y += 32

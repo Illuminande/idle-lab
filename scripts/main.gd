@@ -256,6 +256,17 @@ func panel_action(act: String, arg) -> void:
 				err = lab.set_recipe(n, arg)
 				if err == "" and lab.links.size() < had:
 					say("%s now. Lines it had no use for were cut." % Lab.recipe_name(arg), GOLD, 4.0)
+		"remove":
+			if panels.sure_remove != arg:
+				panels.sure_remove = arg
+			else:
+				var gone = lab.node_by_id(arg)
+				var nm: String = lab.title(gone)
+				panels.open = ""
+				panels.sure_remove = -1
+				picked = null
+				say("%s removed (+%s gold)." % [nm, fmt(lab.scrap(gone))], GOLD)
+				save_game()
 		"grow":
 			err = lab.upgrade(lab.node_by_id(arg))
 			if err == "":
@@ -893,6 +904,7 @@ func _release(p: Vector2) -> void:
 		"node":
 			if not moved:
 				panels.node_id = held.id
+				panels.sure_remove = -1
 				panels.open = "node"
 			elif p.y >= vs.y - tray:
 				var nm: String = lab.title(held)
@@ -1468,7 +1480,7 @@ func _tray() -> void:
 		if over:
 			draw_rect(Rect2(0, y0, vs.x, tray), BAD)
 		big(Vector2(0, y0 + 24), "Tear down %s" % seen[held.id].title, 32, Look.INK if over else TEXT, 1, vs.x)
-		text(Vector2(0, y0 + 92), "Drop it here. Half its price comes back.", 21, Look.INK if over else DIM, 1, vs.x)
+		text(Vector2(0, y0 + 92), "Drop it here to remove it.", 21, Look.INK if over else DIM, 1, vs.x)
 		return
 	var tabs := nav()
 	for i in tabs.size():
