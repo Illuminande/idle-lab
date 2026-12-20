@@ -194,7 +194,7 @@ func run() -> void:
 		m.lay_wires()
 	print("INFO laying every link: %.1f ms" % ((Time.get_ticks_usec() - began) / 5000.0))
 	check(clash == 0, "no wire runs behind a card on the tidy board: %d" % clash)
-	for p in ["skills", "relics", "menu"]:
+	for p in ["relics", "menu"]:
 		await press("tab", p)
 		await shot("8_" + p)
 	await press("mine")

@@ -32,7 +32,7 @@ var cam := Vector2.ZERO      # board point at the top left of the screen
 var zoom := 1.0
 var awake := 2.0
 
-var page := ""               # "", "skills", "relics", "menu"
+var page := ""               # "", "relics", "menu"
 var chosen = null            # id of the card whose panel is open
 var sure := false            # sell was pressed once
 var notice := []             # lines of a message box, or nothing

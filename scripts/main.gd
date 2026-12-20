@@ -10,11 +10,11 @@ const SHEET := Color("#23272f")
 const FACE := Color("#2a2f38")
 const LINE := Color("#3b414c")
 const FULL := Color("#8dbcec")   # the label of a card whose goods have nowhere to go
-const TABS := [["", "Cards"], ["skills", "Skills"], ["relics", "Relics"], ["menu", "Menu"]]
+const TABS := [["", "Cards"], ["relics", "Relics"], ["menu", "Menu"]]
 const GUIDE := ["Drag from the bottom of the Copper Mine to the Forge.",
 	"Now from the bottom of the Forge to the Market.",
 	"Coins are coming in. Tap a card and upgrade it. It takes a moment to build.",
-	"Drag a Forest up from the tray. New cards open as your skills grow."]
+	"Drag a Forest up from the tray. New cards open as you make things."]
 
 const NEWS := "Cards now show their recipe, what each input gets and needs a minute, and their size. Markets show what earns the most."
 
@@ -515,7 +515,6 @@ func _draw() -> void:
 	else:
 		draw_rect(Rect2(0, 0, vs.x, vs.y), BG)
 		match page:
-			"skills": _skills()
 			"relics": _relics()
 			"menu": _menu()
 	_bar()
@@ -681,7 +680,8 @@ func _tray() -> void:
 		var r := Rect2(i * w + 3, y + 3, w - 6, 50)
 		if on:
 			draw_rect(r, FACE)
-		draw_rect(Rect2(r.position, Vector2(r.size.x, 4)), Color(Color(Lab.SKILLS[k].col), 1.0 if on else 0.4))
+		draw_rect(Rect2(r.position, Vector2(r.size.x, 5)), Color(Color(Lab.SKILLS[k].col), 0.25))   # fills up to the next level
+		draw_rect(Rect2(r.position, Vector2(r.size.x * lab.progress(k), 5)), Color(Lab.SKILLS[k].col))
 		text(r.position + Vector2(0, 35), "%s %d" % [Lab.SKILLS[k].name, lab.level(k)], 17, TEXT if on else DIM, 1, r.size.x)
 		button(r, "skill", k)
 	var tip := "Drag a card up to build it. Tap one to see what it does."
@@ -767,28 +767,6 @@ func _panel() -> void:
 
 
 # ---------------- pages ----------------
-
-func _skills() -> void:
-	var y := top() + 20
-	for k in Lab.SKILLS:
-		var col := Color(Lab.SKILLS[k].col)
-		draw_rect(Rect2(20, y, vs.x - 40, 186), FACE)
-		draw_rect(Rect2(20, y, 6, 186), col)
-		text(Vector2(48, y + 48), Lab.SKILLS[k].name, 31, TEXT, 0, 400, true)
-		text(Vector2(48, y + 52), str(lab.level(k)), 44, col, 2, vs.x - 96, true)
-		draw_rect(Rect2(48, y + 72, vs.x - 96, 9), LINE)
-		draw_rect(Rect2(48, y + 72, (vs.x - 96) * lab.progress(k), 9), col)
-		var mine := CARDS.keys().filter(func(c): return CARDS[c].skill == k)
-		for i in mine.size():
-			var at := Vector2(48 + i * 41, y + 94)
-			icon(CARDS[mine[i]].icon, at, 30, tint(mine[i]) if lab.open(mine[i]) else LINE)
-		var next: String = lab.next_card(k)
-		text(Vector2(48, y + 164), "The Forge can smelt %s at level %d" % [ITEMS[Lab.ORES.find_key(next)][0], CARDS[next].lv] if Lab.is_forge(next) else "Next card: %s at level %d" % [CARDS[next].name, CARDS[next].lv] if next != "" else "All its cards are open", 23, DIM, 0, vs.x - 96)
-		y += 198
-	for t in ["Skills grow while their cards work, even when you're away.", "Each level makes that skill's cards 2% faster."]:
-		text(Vector2(24, y + 26), t, 22, DIM, 1, vs.x - 48)
-		y += 32
-
 
 func _relics() -> void:
 	var y := top() + 50

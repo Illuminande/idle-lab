@@ -150,14 +150,6 @@ func open(kind: String) -> bool:
 	return _lv[CARDS[kind].skill] >= CARDS[kind].lv
 
 
-## The next card a skill brings, or "".
-func next_card(skill: String) -> String:
-	for k in CARDS:
-		if CARDS[k].skill == skill and not open(k):
-			return k
-	return ""
-
-
 func fx(key: String) -> float:
 	if _fx.is_empty() and not relics.is_empty():
 		for r in relics:
