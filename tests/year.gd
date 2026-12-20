@@ -17,7 +17,7 @@ func _initialize() -> void:
 	var done := {}
 	var n := 0
 	var sum := [0, 0.0, 0.0, 0]   # visits, taps, minutes and waits since the last line
-	while t < days * 86400.0 and done.size() < 5:
+	while t < days * 86400.0 and done.size() < Lab.SKILLS.size():
 		# stay while the next thing is less than three minutes off, then come back later
 		var was := taps
 		var began := t

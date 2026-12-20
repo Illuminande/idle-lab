@@ -14,6 +14,8 @@ const MAX_LV := 99
 const MAX_SIZE := 200
 const LV_SPEED := 0.02       # a skill's cards run 2% faster for every level
 const COPY := 4.0            # each further card of a kind costs this much more
+const COPY_EARLY := 2.0      # but the first few are easier, for some room to play
+const COPY_EASY := 3
 const GROW := 1.5           # what one upgrade does to a card's output
 ## An upgrade's price is the seconds of the card's own work it takes to earn. That climbs
 ## fast over the first sizes, which makes the wall, and then slowly.
@@ -33,6 +35,7 @@ const BACK := 0.5            # what a used card sells for
 const AWAY_MAX := 86400.0
 const FIND_DAYS := 2.5       # days of work to the first relic. Later ones are slower
 const ROUNDS := 32
+const FLAT_OUT := 0.96      # busier than this counts as working all it can
 const SIZE := Vector2(120, 158)
 const GRID := 30.0
 
@@ -49,7 +52,7 @@ var rng := RandomNumberGenerator.new()
 # worked out by solve()
 var run := {}            # card id -> goods a second made (or sold)
 var full := {}           # card id -> the most it could do
-var lack := {}           # card id -> the good it is short of, "" for nothing
+var flags := {}          # card id -> ["in" or "out", a few words, the good], when something holds it back
 var carry := {}          # wire id -> goods a second
 var rate := 0.0          # coins a second
 var xp_rate := {}
@@ -92,7 +95,8 @@ func node_by_id(id):
 ## Total xp a level takes. A power curve: each level takes longer than the last, but the
 ## late ones are still days apart, not months.
 static func xp_for(lv: int) -> float:
-	return floorf(XP_99 * pow((clampi(lv, 1, MAX_LV) - 1) / 98.0, XP_CURVE))
+	var up := clampi(lv, 1, MAX_LV) - 1
+	return floorf(maxf(XP_99 * pow(up / 98.0, XP_CURVE), up * 5.0))   # the curve alone starts at nothing
 
 
 func level(skill: String) -> int:
@@ -171,7 +175,12 @@ func count(kind: String) -> int:
 
 
 func cost(kind: String) -> float:
-	return CARDS[kind].cost * pow(COPY, count(kind))
+	return copy_cost(kind, count(kind))
+
+
+## The price when you already have this many.
+static func copy_cost(kind: String, have: int) -> float:
+	return CARDS[kind].cost * pow(COPY_EARLY, mini(have, COPY_EASY)) * pow(COPY, maxi(have - COPY_EASY, 0))
 
 
 func up_cost(n: Dictionary) -> float:
@@ -216,7 +225,7 @@ func next_built() -> float:
 
 ## Everything back for a card that never worked, half for one that did.
 func worth(n: Dictionary) -> float:
-	var sum: float = CARDS[n.kind].cost * pow(COPY, count(n.kind) - 1)
+	var sum: float = copy_cost(n.kind, count(n.kind) - 1)
 	for t in range(1, n.tier + (1 if n.left > 0.0 else 0)):
 		sum += up_price(n.kind, t)
 	return floorf(sum * (BACK if n.made > 0.0 else 1.0))
@@ -379,7 +388,6 @@ func solve() -> void:
 	# last, from the shops back: every wire carries just what its card uses
 	carry.clear()
 	run.clear()
-	lack.clear()
 	rate = 0.0
 	for i in range(count_ - 1, -1, -1):
 		var n: Dictionary = order[i]
@@ -392,26 +400,19 @@ func solve() -> void:
 			run[n.id] = cap[i] - left
 			continue
 		var sent := 0.0
-		var asked := 0.0
 		for w in outs[i]:
 			sent += flow[w]
-			asked += asks[w]
 		run[n.id] = sent
-		var least := INF
-		var short := ""
 		for g in ins[i].size():
 			var sum := 0.0
 			for w in ins[i][g]:
 				sum += flow[w]
-			if sum / need[i][g] < least:
-				least = sum / need[i][g]
-				short = CARDS[n.kind]["in"].keys()[g]
 			var trim: float = minf(1.0, sent * need[i][g] / sum) if sum > 0.0 else 0.0
 			for w in ins[i][g]:
 				flow[w] *= trim
-		lack[n.id] = short if made[i] < cap[i] * 0.98 and asked > sent * 1.001 else ""
 	for w in wires:
 		carry[links[w].id] = flow[w]
+	_find_limits(order, ins, outs, at)
 	xp_rate.clear()
 	for n in nodes:
 		var c: Dictionary = CARDS[n.kind]
@@ -444,6 +445,54 @@ func _good(l: Dictionary) -> String:
 	return CARDS[_by_id[l.a].kind].out
 
 
+## What holds each card back, followed along the wires to the card that really does it:
+## first which cards could make more if asked, then, from the shops back, who wants more.
+func _find_limits(order: Array, ins: Array, outs: Array, at: Dictionary) -> void:
+	flags.clear()
+	var can := []       # card -> it could make more if somebody took it
+	var tight := []     # card -> the goods it can't get more of
+	for i in order.size():
+		var n: Dictionary = order[i]
+		var t := []
+		if not is_shop(n.kind):
+			var takes: Array = CARDS[n.kind]["in"].keys()
+			for g in takes.size():
+				if not Array(ins[i][g]).any(func(w): return can[at[links[w].a]]):
+					t.append(takes[g])
+		tight.append(t)
+		can.append(t.is_empty() and busy(n) < FLAT_OUT)
+	var wants := []     # card -> something after it would take more
+	wants.resize(order.size())
+	for i in range(order.size() - 1, -1, -1):
+		var n: Dictionary = order[i]
+		if is_shop(n.kind):
+			wants[i] = busy(n) < FLAT_OUT
+			if ins[i][0].is_empty():
+				flags[n.id] = ["in", "needs goods", ""]
+			elif not wants[i]:
+				flags[n.id] = ["out", "shop full", ""]
+			continue
+		wants[i] = false
+		for w in outs[i]:
+			var b: int = at[links[w].b]
+			var to: Dictionary = order[b]
+			if wants[b] and (is_shop(to.kind) or (busy(to) < FLAT_OUT and CARDS[n.kind].out in tight[b])):
+				wants[i] = true
+		var takes: Array = CARDS[n.kind]["in"].keys()
+		for g in takes.size():
+			if ins[i][g].is_empty() and not flags.has(n.id):
+				flags[n.id] = ["in", "no " + ITEMS[takes[g]][0], takes[g]]
+		if flags.has(n.id):
+			continue
+		if outs[i].is_empty():
+			flags[n.id] = ["out", "no wire out", ""]
+		elif busy(n) < FLAT_OUT:
+			if not wants[i]:
+				flags[n.id] = ["out", "output full", ""]
+			elif not tight[i].is_empty():
+				flags[n.id] = ["in", "more " + ITEMS[tight[i][0]][0], tight[i][0]]
+
+
 func busy(n: Dictionary) -> float:
 	return clampf(run.get(n.id, 0.0) / maxf(full.get(n.id, 1.0), 1e-9), 0.0, 1.0)
 
@@ -454,17 +503,19 @@ func state(n: Dictionary) -> String:
 		solve()
 	var into := links.filter(func(l): return l.b == n.id)
 	if is_shop(n.kind):
-		return "Wire any goods to it." if into.is_empty() else "Full. Upgrade it to sell more." if busy(n) > 0.98 else "Has room for more goods."
+		return "Wire any goods to it." if into.is_empty() else "Full. Upgrade it to sell more." if busy(n) > 0.98 else "Has room to sell more goods."
 	for g in CARDS[n.kind]["in"]:
 		if not into.any(func(l): return _good(l) == g):
 			return "Needs a wire bringing %s." % ITEMS[g][0]
 	if not links.any(func(l): return l.a == n.id):
 		return "Wire it to a card that takes %s." % ITEMS[CARDS[n.kind].out][0]
-	if busy(n) > 0.98:
-		return "Running flat out."
-	if lack.get(n.id, "") != "":
-		return "Not getting enough %s." % ITEMS[lack[n.id]][0]
-	return "The cards after it can't take any more."
+	if busy(n) >= FLAT_OUT:
+		return "Running flat out. Upgrade it to make more."
+	if not flags.has(n.id):
+		return "Running well."
+	if flags[n.id][0] == "in":
+		return "Short of input: it could use more %s." % ITEMS[flags[n.id][2]][0]
+	return "Output full: the cards after it can't take more."
 
 
 # ---------------- time ----------------

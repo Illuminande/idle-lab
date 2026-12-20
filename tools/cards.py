@@ -3,7 +3,7 @@ Prices follow from the level a card opens at, so a new card only needs a line he
 import math, re
 
 G = 1.2            # how much more a second of work is worth for each level
-SKILL = {"M": "mining", "W": "crafting", "S": "forging", "F": "farming", "T": "uploading"}
+SKILL = {"M": "mining", "W": "crafting", "S": "forging", "F": "farming", "H": "fishing", "T": "uploading"}
 # id, name, icon, skill, level, makes a second, takes, good, good's name, wire colour
 CARDS = [
  ("copper_mine", "Copper Mine", "vein", "M", 1, 1, {}, "copper_ore", "copper ore", "#62b8a8"),
@@ -21,11 +21,11 @@ CARDS = [
  ("flax_field", "Flax Field", "flower", "F", 12, 1, {}, "flax", "flax", "#92aee0"),
  ("herb_garden", "Herb Garden", "plant", "F", 39, 1, {}, "herbs", "herbs", "#86bd78"),
  ("vineyard", "Vineyard", "grapes", "F", 60, 1, {}, "grapes", "grapes", "#a678c8"),
- ("kiln", "Charcoal", "kiln", "W", 4, 0.5, {"logs": 2}, "charcoal", "charcoal", "#e0b050"),
- ("carpenter", "Carpenter", "carpenter", "W", 1, 0.5, {"logs": 2}, "planks", "planks", "#c08a5a"),
+ ("kiln", "Charcoal", "kiln", "W", 4, 1, {"logs": 2}, "charcoal", "charcoal", "#e0b050"),
+ ("carpenter", "Carpenter", "carpenter", "W", 1, 1, {"logs": 2}, "planks", "planks", "#c08a5a"),
  ("papermaker", "Papermaker", "scribe", "W", 14, 0.5, {"logs": 3}, "paper", "paper", "#ddcfa8"),
- ("mill", "Mill", "mill", "F", 1, 0.5, {"wheat": 2}, "flour", "flour", "#d8ccae"),
- ("smelter", "Copper Forge", "forge", "S", 1, 0.5, {"copper_ore": 2}, "copper", "copper bars", "#dd8a5c"),
+ ("mill", "Mill", "mill", "F", 1, 1, {"wheat": 2}, "flour", "flour", "#d8ccae"),
+ ("smelter", "Copper Forge", "forge", "S", 1, 1, {"copper_ore": 2}, "copper", "copper bars", "#dd8a5c"),
  ("iron_smelter", "Iron Forge", "forge", "S", 10, 0.5, {"iron_ore": 1, "charcoal": 1}, "iron", "iron bars", "#b9c0c8"),
  ("steelworks", "Steelworks", "bar", "S", 27, 0.25, {"iron": 2, "charcoal": 2}, "steel", "steel bars", "#8fa3b5"),
  ("silver_smelter", "Silver Forge", "forge", "S", 38, 0.25, {"silver_ore": 2, "charcoal": 2}, "silver", "silver bars", "#d4dde6"),
@@ -61,6 +61,21 @@ CARDS = [
  ("banquet", "Royal Banquet", "banquet", "F", 85, 0.0625, {"feast": 2, "wine": 2}, "banquet", "banquets", "#f08a9a"),
  ("monument", "Monuments", "monument", "M", 91, 0.0625, {"bust": 2, "gold": 2}, "monument", "monuments", "#f5d9a0"),
  ("organ", "Organ Builder", "organ", "W", 92, 0.0625, {"lute": 2, "star": 1}, "organ", "organs", "#d8b878"),
+ ("pond", "Fishing Pond", "fish", "H", 1, 1, {}, "fish", "fish", "#7db4dc"),
+ ("crab_pots", "Crab Pots", "crab", "H", 13, 1, {}, "crab", "crabs", "#e08064"),
+ ("oyster_bed", "Oyster Bed", "shell", "H", 28, 1, {}, "oyster", "oysters", "#b8b4c8"),
+ ("squid_boats", "Squid Boats", "squid", "H", 46, 1, {}, "ink", "ink", "#7c82d0"),
+ ("coral_reef", "Coral Reef", "coral", "H", 65, 0.5, {}, "coral", "coral", "#f08c90"),
+ ("smokehouse", "Smokehouse", "smoke", "H", 5, 0.5, {"fish": 2, "charcoal": 1}, "smoked", "smoked fish", "#d8a468"),
+ ("pie_shop", "Pie Shop", "pie", "H", 9, 0.5, {"fish": 2, "flour": 1}, "pie", "fish pies", "#e6c07a"),
+ ("chowder", "Chowder House", "soup", "H", 18, 0.25, {"crab": 3, "pot": 1}, "chowder", "chowder", "#f0d8a8"),
+ ("saltery", "Salted Fish", "brewhouse", "H", 24, 0.25, {"fish": 6, "salt": 1}, "salted", "salted fish", "#a8ccd8"),
+ ("pearl_diver", "Pearl Diver", "pearl", "H", 35, 0.25, {"oyster": 4}, "pearl", "pearls", "#eee6f0"),
+ ("mapmaker", "Sea Charts", "map", "H", 49, 0.25, {"paper": 3, "ink": 2}, "chart", "sea charts", "#d8c890"),
+ ("necklaces", "Necklaces", "necklace", "H", 55, 0.125, {"pearl": 3, "silver": 1}, "necklace", "necklaces", "#d8c0f0"),
+ ("coral_carver", "Coral Carver", "carving", "H", 72, 0.125, {"coral": 3, "tools": 2}, "carving", "coral carvings", "#f4a8a0"),
+ ("sea_banquet", "Sea Banquet", "platter", "H", 81, 0.0625, {"crab": 8, "chowder": 4, "wine": 1}, "seafeast", "sea banquets", "#f0a070"),
+ ("sea_shrine", "Sea Shrine", "shrine", "H", 92, 0.0625, {"carving": 2, "necklace": 1}, "shrine", "sea shrines", "#90d8e0"),
  ("starblade", "Starblades", "starblade", "S", 94, 0.0625, {"star": 1, "sword": 2}, "starblade", "starblades", "#c9bdff"),
 ]
 # id, name, icon, level, goods a second, times the price
@@ -75,7 +90,7 @@ def num(v, up=False):
 
 
 def buy(lv):   # how many seconds of its own work a card costs
-    return 15 if lv == 1 else 20 * 1.5 ** (lv - 1) if lv < 18 else 20000
+    return 15 if lv == 1 else min(15 * 1.4 ** (lv - 1), 9000)
 
 
 price, cards, order = {}, [], []
@@ -84,13 +99,13 @@ for c in CARDS:
     assert all(g in price for g in take), (id_, take)
     need = sum(price[g] * q for g, q in take.items())
     price[out] = max(num(G ** (lv - 1) / rate), num(need * 1.5) if take else 1.0)
-    cost = num(price[out] * rate * buy(lv)) if lv > 1 else {"copper_mine": 15, "forest": 30, "farm": 30, "carpenter": 60, "mill": 60, "smelter": 40}[id_]
+    cost = num(price[out] * rate * buy(lv)) if lv > 1 else {"copper_mine": 15, "forest": 30, "farm": 30, "pond": 30, "carpenter": 60, "mill": 60, "smelter": 40}[id_]
     order.append('\t"%s": ["%s", %s, "%s"],' % (out, label, price[out], col))
-    cards.append((list("MWSFT").index(sk), lv, '\t"%s": {"name": "%s", "icon": "%s", "skill": "%s", "lv": %d, "cost": %s, "rate": %s, "in": {%s}, "out": "%s"},'
+    cards.append((list("MWSFHT").index(sk), lv, '\t"%s": {"name": "%s", "icon": "%s", "skill": "%s", "lv": %d, "cost": %s, "rate": %s, "in": {%s}, "out": "%s"},'
         % (id_, name, icon, SKILL[sk], lv, float(cost), float(rate), ", ".join('"%s": %d' % i for i in take.items()), out)))
 for id_, name, icon, lv, rate, pay in SHOPS:
     worth = num(10 * G ** (lv - 1))
-    cards.append((4, lv, '\t"%s": {"name": "%s", "icon": "%s", "skill": "uploading", "lv": %d, "cost": %s, "rate": %s, "in": {}, "out": "", "pay": %s, "worth": %s},'
+    cards.append((5, lv, '\t"%s": {"name": "%s", "icon": "%s", "skill": "uploading", "lv": %d, "cost": %s, "rate": %s, "in": {}, "out": "", "pay": %s, "worth": %s},'
         % (id_, name, icon, lv, 60.0 if lv == 1 else num(worth / 4 * buy(lv)), float(rate), pay, worth)))
 cards.sort(key=lambda c: c[:2])
 p = "scripts/data.gd"

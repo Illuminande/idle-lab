@@ -9,6 +9,7 @@ const BG := Color("#1b1e24")
 const SHEET := Color("#23272f")
 const FACE := Color("#2a2f38")
 const LINE := Color("#3b414c")
+const FULL := Color("#8dbcec")   # the label of a card whose goods have nowhere to go
 const TABS := [["", "Cards"], ["skills", "Skills"], ["relics", "Relics"], ["menu", "Menu"]]
 const GUIDE := ["Drag from the dot under the Copper Mine to the Copper Forge.",
 	"Now from the Copper Forge to the Market.",
@@ -26,6 +27,7 @@ var save_t := 0.0
 var paused_at := 0.0
 var testing := false         # on a throwaway board
 var fast := 1
+var asking := ""            # what the message box wants a yes for
 
 
 func _ready() -> void:
@@ -48,6 +50,7 @@ func _notification(what: int) -> void:
 		NOTIFICATION_WM_GO_BACK_REQUEST:
 			if not notice.is_empty():
 				notice = []
+				asking = ""
 			elif chosen != null or page != "":
 				chosen = null
 				page = ""
@@ -87,9 +90,13 @@ func load_game() -> void:
 		_catch_up(now() - float(d.get("saved_at", now())))
 		if int(d.lab.get("v", 1)) < 5:
 			notice = ["A simpler Idle Lab", "Cards and wires, and nothing else to learn.",
-				"Eight skills became five. Where two joined, you kept the higher level.",
+				"Eight skills became five, and Fishing is new. Where two joined, you kept the higher level.",
 				"Buildings that are gone were paid back in coins. Relics now all work by themselves.",
 				"Some recipes changed, so look for cards that need a new wire."]
+		elif not d.lab.get("xp", {}).has("fishing"):
+			notice = ([] if notice.is_empty() else notice + ["* * *"]) + ["New skill: Fishing", "Fifteen new cards, starting with the Fishing Pond.",
+				"Cards now say what holds them back. Red is short of input, blue means the output is full.", "New cards cost less, and so do second, third and fourth ones.",
+				"Copper Forges, Mills, Carpenters and Charcoal now work twice as fast, so two mines, farms or forests keep one busy."]
 	fit()
 
 
@@ -195,6 +202,24 @@ func act(what: String, arg = null) -> void:
 			tray_tip = ""
 		"ok":
 			notice = []
+			asking = ""
+		"erase":
+			asking = "erase"
+			notice = ["Erase all progress?", "Your cards, coins, skill levels and relics all go, and you start again from the first mine.", "This can't be undone."]
+		"erase_yes":
+			Save.erase(save_dir + "lab.json")
+			notice = []
+			asking = ""
+			page = ""
+			chosen = null
+			picked = null
+			tray_skill = "mining"
+			tray_tip = ""
+			tray_x = 0.0
+			glow.clear()
+			load_game()
+			save_game()
+			say("A fresh start.", GOLD)
 		"close":
 			chosen = null
 		"fit":
@@ -315,7 +340,7 @@ func box(r: Rect2, col: Color, edge := Color.TRANSPARENT, thick := 0, round_ := 
 
 ## One card, drawn the same on the board and in the tray: its name, a picture on its
 ## skill's colour, and a number on the strip below. The strip fills as the card gets busier.
-func card(at: Vector2, kind: String, line: String, line_col: Color, dim := false, busy := -1.0) -> void:
+func card(at: Vector2, kind: String, line: String, line_col: Color, dim := false, busy := -1.0, flag := []) -> void:
 	var col := Color(Lab.SKILLS[CARDS[kind].skill].col)
 	var fade := 0.4 if dim else 1.0
 	if dim:
@@ -327,9 +352,13 @@ func card(at: Vector2, kind: String, line: String, line_col: Color, dim := false
 	if busy > 0.01:
 		draw_rect(Rect2(at + Vector2(3, CARD.y - foot), Vector2((CARD.x - 6) * busy, 4)), tint(kind))
 	text(at + Vector2(7, 25), CARDS[kind].name, 17, Color(TEXT, fade), 1, CARD.x - 14, true)
-	var pic := Vector2(CARD.x * 0.5 - 32, 42)
-	icon(CARDS[kind].icon, at + pic + Vector2(0, 5), 64, Color(BG, 0.45 * fade))
-	icon(CARDS[kind].icon, at + pic, 64, Color(tint(kind).lightened(0.3), fade))
+	var big := 64.0 if flag.is_empty() else 56.0   # makes room for the label
+	var pic := Vector2((CARD.x - big) * 0.5, 42 if flag.is_empty() else 61)
+	icon(CARDS[kind].icon, at + pic + Vector2(0, 5), big, Color(BG, 0.45 * fade))
+	icon(CARDS[kind].icon, at + pic, big, Color(tint(kind).lightened(0.3), fade))
+	if not flag.is_empty():
+		box(Rect2(at + Vector2(3, 33), Vector2(CARD.x - 6, 25)), BAD if flag[0] == "in" else FULL, Color.TRANSPARENT, 0, 4)
+		text(at + Vector2(8, 51), flag[1], 17, BG, 1, CARD.x - 16, true)
 	text(at + Vector2(7, CARD.y - 9), line, 18, Color(line_col, fade), 1, CARD.x - 14)
 	box(Rect2(at, CARD), Color.TRANSPARENT, col, 3)
 
@@ -415,7 +444,8 @@ func _node(n: Dictionary) -> void:
 			if l.b == n.id:
 				coins += lab.carry.get(l.id, 0.0) * ITEMS[good_of(l)][1]
 		line = "+%s/s" % fmt(coins * CARDS[n.kind].pay * (1.0 + lab.fx("pay")))
-	card(n.pos, n.kind, line, TEXT if r > 0.0 else DIM, aim and not takes, lab.busy(n))
+	var flag: Array = lab.flags.get(n.id, [])
+	card(n.pos, n.kind, line, TEXT if r > 0.0 else DIM, aim and not takes, lab.busy(n), flag)
 	if n.left > 0.0:
 		var pill := Rect2(n.pos + Vector2(12, CARD.y - 64), Vector2(CARD.x - 24, 26))
 		box(pill, BG, Color.TRANSPARENT, 0, 8)
@@ -431,6 +461,9 @@ func _node(n: Dictionary) -> void:
 		_port(out_port(n), tint(n.kind), lab.links.any(func(l): return l.a == n.id))
 	for g in CARDS[n.kind]["in"]:
 		_port(in_port(n, g), Color(ITEMS[g][2]), lab.links.any(func(l): return l.b == n.id and good_of(l) == g))
+	if not flag.is_empty() and not aim:   # and a ring beats round the dot it is about
+		var at := in_port(n, flag[2]) if shop or flag[0] == "in" else out_port(n)
+		draw_arc(at, 14.0 + 2.5 * sin(clock * 4.0), 0.0, TAU, 24, BAD if flag[0] == "in" else FULL, 3.5)
 
 
 ## A filled dot has a wire, an open one wants one.
@@ -537,7 +570,7 @@ func _tray() -> void:
 		if on:
 			draw_rect(r, FACE)
 		draw_rect(Rect2(r.position, Vector2(r.size.x, 4)), Color(Color(Lab.SKILLS[k].col), 1.0 if on else 0.4))
-		text(r.position + Vector2(0, 35), "%s %d" % [Lab.SKILLS[k].name, lab.level(k)], 20, TEXT if on else DIM, 1, r.size.x)
+		text(r.position + Vector2(0, 35), "%s %d" % [Lab.SKILLS[k].name, lab.level(k)], 17, TEXT if on else DIM, 1, r.size.x)
 		button(r, "skill", k)
 	var tip := "Drag a card up to build it. Tap one to see what it does."
 	if tray_tip != "":
@@ -576,7 +609,7 @@ func _panel() -> void:
 	var rows := fold(recipe(n.kind), 23, vs.x - 192)
 	for i in rows.size():
 		text(Vector2(168, y + 106 + i * 30), rows[i], 23, TEXT, 0, vs.x - 192)
-	text(Vector2(168, y + 112 + rows.size() * 30), lab.state(n), 23, GOLD if lab.busy(n) > 0.98 else DIM, 0, vs.x - 192)
+	text(Vector2(168, y + 112 + rows.size() * 30), lab.state(n), 23, DIM if not lab.flags.has(n.id) else BAD if lab.flags[n.id][0] == "in" else FULL, 0, vs.x - 192)
 	var x := Rect2(vs.x - 84, y + 18, 66, 66)
 	for s in [Vector2(12, 12), Vector2(12, -12)]:
 		draw_line(x.get_center() - s, x.get_center() + s, DIM, 4.0)
@@ -608,19 +641,19 @@ func _skills() -> void:
 	var y := top() + 20
 	for k in Lab.SKILLS:
 		var col := Color(Lab.SKILLS[k].col)
-		draw_rect(Rect2(20, y, vs.x - 40, 206), FACE)
-		draw_rect(Rect2(20, y, 6, 206), col)
+		draw_rect(Rect2(20, y, vs.x - 40, 186), FACE)
+		draw_rect(Rect2(20, y, 6, 186), col)
 		text(Vector2(48, y + 48), Lab.SKILLS[k].name, 31, TEXT, 0, 400, true)
 		text(Vector2(48, y + 52), str(lab.level(k)), 44, col, 2, vs.x - 96, true)
 		draw_rect(Rect2(48, y + 72, vs.x - 96, 9), LINE)
 		draw_rect(Rect2(48, y + 72, (vs.x - 96) * lab.progress(k), 9), col)
 		var mine := CARDS.keys().filter(func(c): return CARDS[c].skill == k)
 		for i in mine.size():
-			var at := Vector2(48 + i * 41, y + 101)
+			var at := Vector2(48 + i * 41, y + 94)
 			icon(CARDS[mine[i]].icon, at, 30, tint(mine[i]) if lab.open(mine[i]) else LINE)
 		var next: String = lab.next_card(k)
-		text(Vector2(48, y + 178), "Next card: %s at level %d" % [CARDS[next].name, CARDS[next].lv] if next != "" else "All its cards are open", 23, DIM, 0, vs.x - 96)
-		y += 220
+		text(Vector2(48, y + 164), "Next card: %s at level %d" % [CARDS[next].name, CARDS[next].lv] if next != "" else "All its cards are open", 23, DIM, 0, vs.x - 96)
+		y += 198
 	for t in ["Skills grow while their cards work, even when you're away.", "Each level makes that skill's cards 2% faster."]:
 		text(Vector2(24, y + 26), t, 22, DIM, 1, vs.x - 48)
 		y += 32
@@ -631,9 +664,10 @@ func _relics() -> void:
 	text(Vector2(24, y), "Found %d of %d" % [lab.relics.size(), Lab.RELICS.size()], 30, TEXT, 0, -1, true)
 	text(Vector2(24, y + 36), "Working cards turn one up now and then. They help by themselves.", 22, DIM, 0, vs.x - 48)
 	y += 62
-	var h := minf(84.0, (nav_y() - y - 10) / 15.0)
+	var h := minf(84.0, (nav_y() - y - 10) / ceilf(Lab.RELICS.size() / 2.0))
 	var w := (vs.x - 50) * 0.5
 	var ks := Lab.RELICS.keys()
+	ks.sort_custom(func(a, b): return Lab.RELICS[a][1] < Lab.RELICS[b][1])
 	for i in ks.size():
 		var r: Array = Lab.RELICS[ks[i]]
 		var at := Vector2(20 + (i % 2) * (w + 10), y + floori(i / 2.0) * h)
@@ -652,10 +686,12 @@ func _menu() -> void:
 			["60x speed: %s" % ("on" if fast > 1 else "off"), "Only while trying things out", "fast"]]
 	elif OS.has_feature("trial"):
 		rows += [["See a bigger board", "A few days in. Yours is kept safe", "big"], ["Try 60x speed", "On a copy of your board", "fast"]]
+	if not testing:
+		rows.append(["Erase progress", "Start again from nothing", "erase"])
 	for r in rows:
 		var b := Rect2(20, y, vs.x - 40, 112)
 		box(b, FACE)
-		text(Vector2(48, y + 50), r[0], 29, TEXT, 0, vs.x - 96, true)
+		text(Vector2(48, y + 50), r[0], 29, BAD if r[2] == "erase" else TEXT, 0, vs.x - 96, true)
 		text(Vector2(48, y + 84), r[1], 22, DIM, 0, vs.x - 96)
 		button(b, r[2])
 		y += 128
@@ -692,6 +728,12 @@ func _notice() -> void:
 		text(Vector2(80, y), t, 26, GOLD if t.begins_with("+") else TEXT, 0, r.size.x - 80)
 		y += 34 if t != "" else 14
 	var b := Rect2(r.position.x + 40, r.end.y - 98, r.size.x - 80, 66)
+	if asking != "":
+		b.size.x = (b.size.x - 20) * 0.5
+		var yes := Rect2(b.end.x + 20, b.position.y, b.size.x, b.size.y)
+		box(yes, BAD)
+		text(Vector2(yes.position.x, yes.position.y + 43), "Erase", 27, BG, 1, yes.size.x, true)
+		button(yes, asking + "_yes")
 	box(b, GOLD)
-	text(Vector2(b.position.x, b.position.y + 43), "OK", 27, BG, 1, b.size.x, true)
+	text(Vector2(b.position.x, b.position.y + 43), "OK" if asking == "" else "Keep playing", 27, BG, 1, b.size.x, true)
 	button(b, "ok")

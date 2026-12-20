@@ -4,7 +4,8 @@ const Lab = preload("res://scripts/lab.gd")
 const WIRES := [["copper_mine", "smelter"], ["smelter", "market"], ["forest", "kiln"], ["forest", "carpenter"], ["farm", "mill"],
 	["iron_mine", "iron_smelter"], ["kiln", "iron_smelter"], ["kiln", "bakery"], ["mill", "bakery"], ["bakery", "market"],
 	["iron_smelter", "smithy"], ["carpenter", "smithy"], ["smithy", "merchant"], ["quarry", "mason"], ["smithy", "mason"],
-	["mason", "merchant"], ["carpenter", "cooper"], ["iron_smelter", "cooper"], ["cooper", "brewery"], ["farm", "brewery"], ["brewery", "merchant"]]
+	["mason", "merchant"], ["carpenter", "cooper"], ["iron_smelter", "cooper"], ["cooper", "brewery"], ["farm", "brewery"], ["brewery", "merchant"],
+	["pond", "smokehouse"], ["kiln", "smokehouse"], ["smokehouse", "market"]]
 
 
 static func board() -> Lab:
