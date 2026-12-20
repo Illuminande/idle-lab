@@ -26,5 +26,24 @@ func _init() -> void:
 		again.from_dict(JSON.parse_string(JSON.stringify(lab.to_dict())))
 		again.solve()
 		check(again.credits == lab.credits and is_equal_approx(again.rate, lab.rate), file + ": and saves the new way")
+	# boards from before cards grew taller: packed as tight as they could be
+	var b := Lab.new()
+	for x in 5:
+		for y in range(-4, 5):
+			b.add("forest", Vector2(x * 150, y * 180 + x * 30))
+	var d: Dictionary = b.to_dict()
+	d.v = 8
+	b = Lab.new()
+	b.from_dict(d)
+	var hit := 0
+	for p in b.nodes:
+		for q in b.nodes:
+			if p.id < q.id and Rect2(p.pos, Lab.SIZE).intersects(Rect2(q.pos, Lab.SIZE)):
+				hit += 1
+	var again := Lab.new()
+	again.from_dict(b.to_dict())
+	print("PASS" if hit == 0 and again.nodes[7].pos == b.nodes[7].pos else "FAIL", " taller cards don't overlap on an older board: ", hit)
+	if hit > 0 or again.nodes[7].pos != b.nodes[7].pos:
+		fails += 1
 	print("DONE fails=", fails)
 	quit(fails)

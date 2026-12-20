@@ -39,7 +39,7 @@ const FLAT_OUT := 0.96      # busier than this counts as working all it can
 ## The Forge is one card on screen. Which of these it is follows from the ore linked to it.
 const FORGE := "smelter"
 const ORES := {"copper_ore": "smelter", "iron_ore": "iron_smelter", "silver_ore": "silver_smelter", "gold_ore": "gold_smelter", "star_ore": "star_smelter"}
-const SIZE := Vector2(120, 158)
+const SIZE := Vector2(120, 188)
 const GRID := 30.0
 
 var nodes: Array = []    # {id, kind, pos, tier, made, left, paid}. left: seconds until an upgrade is built
@@ -77,8 +77,8 @@ func _init() -> void:
 
 func start() -> void:
 	add("copper_mine", Vector2(0, 0))
-	add("smelter", Vector2(180, 240))
-	add("market", Vector2(0, 480))
+	add("smelter", Vector2(180, 270))
+	add("market", Vector2(0, 540))
 
 
 func add(kind: String, pos: Vector2) -> Dictionary:
@@ -721,14 +721,14 @@ func tidy() -> void:
 			for i in rows[d].size():
 				at[rows[d][i].id] = (i - (rows[d].size() - 1) * 0.5) * step_x
 	for n in nodes:
-		n.pos = (Vector2(at[n.id], depth[n.id] * 240.0)).snapped(Vector2(GRID, GRID))
+		n.pos = (Vector2(at[n.id], depth[n.id] * 270.0)).snapped(Vector2(GRID, GRID))
 
 
 # ---------------- saves ----------------
 
 func to_dict() -> Dictionary:
 	var ns := nodes.map(func(n): return {"id": n.id, "kind": n.kind, "x": n.pos.x, "y": n.pos.y, "tier": n.tier, "made": n.made, "left": n.left, "paid": n.paid})
-	return {"v": 8, "nodes": ns, "links": links.duplicate(true), "xp": xp.duplicate(), "relics": relics.keys(),
+	return {"v": 9, "nodes": ns, "links": links.duplicate(true), "xp": xp.duplicate(), "relics": relics.keys(),
 		"credits": credits, "played": played, "guide": guide, "next_id": _next}
 
 
@@ -751,7 +751,7 @@ func from_dict(d: Dictionary) -> void:
 		if RELICS.has(r):
 			relics[r] = true
 	var seen := {}
-	for n in d.get("nodes", []):
+	for n in d.get("nodes", []):   # cards grew taller in 9, so older boards spread out a little
 		var kind: String = n.kind
 		var tier := int(n.get("tier", 1))
 		if v < 5:
@@ -765,7 +765,7 @@ func from_dict(d: Dictionary) -> void:
 			tier = 1 + ceili((tier - 1) * log(2.0) / log(GROW))   # and now it adds half
 		if not CARDS.has(kind):
 			continue
-		var m := {"id": int(n.id), "kind": kind, "pos": Vector2(n.x, n.y), "tier": clampi(tier, 1, MAX_SIZE), "made": float(n.get("made", 0.0)), "left": float(n.get("left", 0.0))}
+		var m := {"id": int(n.id), "kind": kind, "pos": Vector2(n.x, n.y) if v >= 9 else Vector2(n.x, snappedf(n.y * 7.0 / 6.0, GRID)), "tier": clampi(tier, 1, MAX_SIZE), "made": float(n.get("made", 0.0)), "left": float(n.get("left", 0.0))}
 		var paid := copy_cost(kind, seen.get(kind, 0))   # older saves don't say what a card has cost
 		seen[kind] = seen.get(kind, 0) + 1
 		for t in range(1, m.tier + (1 if m.left > 0.0 else 0)):

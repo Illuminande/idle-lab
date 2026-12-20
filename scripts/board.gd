@@ -16,11 +16,12 @@ const BAD := Color("#e58a70")
 
 const BAR_H := 92.0
 const NAV_H := 84.0
-const TRAY_H := 276.0
+const TRAY_H := 306.0
 const TRAY_CARDS := 100.0     # how far down the tray its cards start
-const PANEL_H := 400.0
+const PANEL_H := 430.0
 const SELL_W := 132.0
-const HIT := 46.0            # how close a finger has to come to a port
+const FOOT := 38.0           # the strip at the bottom of a card: links are dragged out of it
+const HIT := 46.0            # how close a finger has to come to the end of a link
 const TAP := 18.0            # a press that moves less than this is a tap
 
 var lab := Lab.new()
@@ -56,6 +57,7 @@ var tray_x := 0.0
 var tray_skill := "mining"
 var tray_tip := ""
 var paths := {}              # wire id -> its corners
+var curves := {}             # wire id -> the same with round corners, for drawing
 var paths_key := 0
 
 
@@ -126,13 +128,6 @@ func out_port(n: Dictionary) -> Vector2:
 	return n.pos + Vector2(CARD.x * 0.5, CARD.y)
 
 
-## Where the dot for a good that has no link yet sits. Links themselves come in from any side.
-func in_port(n: Dictionary, good: String) -> Vector2:
-	var goods: Array = CARDS[n.kind]["in"].keys()
-	var x := 0.0 if goods.size() < 2 else (goods.find(good) - (goods.size() - 1) * 0.5) * 48.0
-	return n.pos + Vector2(CARD.x * 0.5 + x, 0)
-
-
 func good_of(l: Dictionary) -> String:
 	return CARDS[lab.node_by_id(l.a).kind].out
 
@@ -144,29 +139,29 @@ func card_at(w: Vector2):
 	return null
 
 
-## The port under a finger: {n, out} or {n, wire}, or {}.
+## What a finger is on: {n, out} for the foot of a card, {n, wire} for the end of a link, or {}.
 func port_at(p: Vector2) -> Dictionary:
 	var w := world(p)
 	var on = card_at(w)
-	if on and Rect2(on.pos, CARD).grow_individual(-CARD.x * 0.2, -CARD.y * 0.2, -CARD.x * 0.2, -CARD.y * 0.2).has_point(w):
-		return {}
 	var best := {}
-	var near := minf(HIT, 70.0 * zoom)
-	for n in lab.nodes:
-		if not Lab.is_shop(n.kind):
-			var d := screen(out_port(n)).distance_to(p)
+	var near := minf(HIT, 60.0 * zoom)
+	if on:
+		near = minf(near, 24.0)
+	for l in lab.links:
+		if paths.has(l.id):
+			var d := screen(paths[l.id][-1]).distance_to(p)
 			if d < near:
 				near = d
-				best = {"n": n, "out": true}
-	for l in lab.links:
-		var n: Dictionary = lab.node_by_id(l.b)
-		if not paths.has(l.id):
-			continue
-		var d := screen(paths[l.id][-1]).distance_to(p)
-		if d < near:
-			near = d
-			best = {"n": n, "wire": l}
-	return best
+				best = {"n": lab.node_by_id(l.b), "wire": l}
+	if not best.is_empty():
+		return best
+	var tall := clampf(44.0 / zoom, FOOT, CARD.y * 0.35)   # easier to hit when zoomed out
+	if on:
+		return {"n": on, "out": true} if not Lab.is_shop(on.kind) and w.y > on.pos.y + CARD.y - tall else {}
+	for n in lab.nodes:
+		if not Lab.is_shop(n.kind) and Rect2(n.pos + Vector2(10, CARD.y), Vector2(CARD.x - 20, 30)).has_point(w):
+			return {"n": n, "out": true}
+	return {}
 
 
 func wire_at(p: Vector2):
@@ -225,10 +220,11 @@ func lay_wires() -> void:
 		var to: Dictionary = lab.node_by_id(l.b)
 		var mates: Array = lab.links.filter(func(m): return m.b == l.b)
 		mates.sort_custom(func(x, y): return lab.node_by_id(x.a).pos.x < lab.node_by_id(y.a).pos.x)
+		curves.erase(l.id)
 		paths[l.id] = route(out_port(lab.node_by_id(l.a)), to.pos, (mates.find(l) + 1.0) / (mates.size() + 1.0), ITEMS.keys().find(good_of(l)), l.a)
 
 
-## From the dot `a` into the card standing at `b`. `t` is how far along a side it goes in,
+## From the foot of a card at `a` into the card standing at `b`. `t` is how far along a side it goes in,
 ## so links into one card don't land on the same spot.
 func route(a: Vector2, b: Vector2, t: float, lane: int, from := -1) -> PackedVector2Array:
 	var off := ((lane * 3) % 7 - 3) * 6.0   # keeps goods that share a gap apart
@@ -282,7 +278,7 @@ func _weigh(w: Array, best: Array, from: int) -> void:
 		if bad >= best[0]:
 			return
 		for l in lab.links:
-			if l.a == from or not paths.has(l.id):   # links out of one dot may share a lane
+			if l.a == from or not paths.has(l.id):   # links out of one card may share a lane
 				continue
 			var p: PackedVector2Array = paths[l.id]
 			for j in range(1, p.size()):
@@ -294,23 +290,36 @@ func _weigh(w: Array, best: Array, from: int) -> void:
 		best[1] = PackedVector2Array(w)
 
 
-## An arrowhead with its tip at `at`, pointing along `way`.
-func arrow(at: Vector2, way: Vector2, size: float, col: Color) -> void:
-	if way == Vector2.ZERO:
-		return
-	var d := way.normalized()
-	var side := d.orthogonal() * size * 0.62
-	draw_colored_polygon(PackedVector2Array([at, at - d * size + side, at - d * size * 0.7, at - d * size - side]), col)
+## A path with its corners rounded. It runs on a little way under the card it goes into.
+static func curve(w: PackedVector2Array) -> PackedVector2Array:
+	var pts := w.duplicate()
+	pts[-1] += (pts[-1] - pts[-2]).normalized() * 16.0
+	var out := PackedVector2Array([pts[0]])
+	for i in range(1, pts.size() - 1):
+		var r := minf(16.0, minf(pts[i].distance_to(pts[i - 1]), pts[i].distance_to(pts[i + 1])) * 0.5)
+		var from := pts[i].move_toward(pts[i - 1], r)
+		var to := pts[i].move_toward(pts[i + 1], r)
+		for k in 7:
+			var t := k / 6.0
+			out.append(from.lerp(pts[i], t).lerp(pts[i].lerp(to, t), t))
+	out.append(pts[-1])
+	return out
 
 
-## The point this far along a path, and which way it runs there.
-static func along(pts: PackedVector2Array, d: float) -> Array:
+## Small arrowheads `gap` apart all along a path, the first at `from`.
+func arrows(pts: PackedVector2Array, from: float, gap: float, col: Color) -> void:
+	var left := from
 	for i in range(1, pts.size()):
 		var s := pts[i - 1].distance_to(pts[i])
-		if d <= s:
-			return [pts[i - 1].move_toward(pts[i], d), pts[i] - pts[i - 1]]
-		d -= s
-	return [pts[-1], pts[-1] - pts[-2]]
+		if s < 0.01:
+			continue
+		var d := (pts[i] - pts[i - 1]) / s
+		var side := d.orthogonal() * 7.5
+		while left <= s:
+			var at := pts[i - 1] + d * left
+			draw_colored_polygon(PackedVector2Array([at + d * 9.0, at - d * 6.0 + side, at - d * 6.0 - side]), col)
+			left += gap
+		left -= s
 
 
 # ---------------- the tray ----------------

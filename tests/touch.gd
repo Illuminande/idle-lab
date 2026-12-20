@@ -95,8 +95,9 @@ func run() -> void:
 	await shot("1_start")
 	await drag(m.screen(m.out_port(mine)), mid(shop))
 	check(lab.links.size() == 1, "ore can go to the market")
+	await shot("1b_linked")
 	await drag(m.screen(m.paths[lab.links[0].id][-1]), Vector2(600, 900))
-	check(lab.links.is_empty(), "pulling a link's arrow off removes it")
+	check(lab.links.is_empty(), "pulling the end of a link off removes it")
 	await drag(m.screen(m.out_port(mine)), mid(smelt), "2_wiring")
 	check(m.wired("copper_mine", "smelter") and lab.guide == 1, "step 1: mine to smelter")
 	await drag(m.screen(m.out_port(smelt)), mid(mine))
@@ -179,6 +180,14 @@ func run() -> void:
 	m.chosen = smoke.id
 	await shot("7b_panel")
 	m.chosen = null
+	m.zoom_to(1.0, Vector2(360, 500), Vector2(360, 600))
+	await shot("7c_close")
+	m.fit()
+	await wait()
+	var t0 := Time.get_ticks_usec()
+	for i in 60:
+		await process_frame
+	print("INFO frame: %.1f ms, work %.1f ms" % [(Time.get_ticks_usec() - t0) / 60000.0, Performance.get_monitor(Performance.TIME_PROCESS) * 1000.0])
 	var began := Time.get_ticks_usec()
 	for i in 5:
 		m.paths_key = 0

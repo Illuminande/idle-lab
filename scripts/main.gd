@@ -11,15 +11,23 @@ const FACE := Color("#2a2f38")
 const LINE := Color("#3b414c")
 const FULL := Color("#8dbcec")   # the label of a card whose goods have nowhere to go
 const TABS := [["", "Cards"], ["skills", "Skills"], ["relics", "Relics"], ["menu", "Menu"]]
-const GUIDE := ["Drag from the dot under the Copper Mine to the Forge.",
-	"Now from the dot under the Forge to the Market.",
+const GUIDE := ["Drag from the bottom of the Copper Mine to the Forge.",
+	"Now from the bottom of the Forge to the Market.",
 	"Coins are coming in. Tap a card and upgrade it. It takes a moment to build.",
 	"Drag a Forest up from the tray. New cards open as your skills grow."]
+
+const NEWS := "Cards now show their recipe, what each input gets and needs a minute, and their size. Markets show what earns the most."
 
 var font: Font
 var bold: FontVariation
 var icon_tex := {}
 var boxes := {}
+var fits := {}              # words -> the size they fit at
+var said := {}              # card id -> its rows, worked out again a few times a second
+var said_t := 0.0
+var said_for := []
+var light: GradientTexture2D # the glow behind a card's picture
+var source := {}             # good -> the picture that stands for it
 var glow := {}               # card id -> seconds it still shines for having grown
 var clock := 0.0
 var save_dir := "user://"    # tests point this somewhere else
@@ -35,6 +43,18 @@ func _ready() -> void:
 	bold = FontVariation.new()
 	bold.base_font = font
 	bold.variation_embolden = 0.5
+	light = GradientTexture2D.new()
+	light.width = 64
+	light.height = 64
+	light.fill = GradientTexture2D.FILL_RADIAL
+	light.fill_from = Vector2(0.5, 0.55)
+	light.fill_to = Vector2(1.05, 0.55)
+	light.gradient = Gradient.new()
+	light.gradient.set_color(0, Color.WHITE)
+	light.gradient.set_color(1, Color(1, 1, 1, 0))
+	for k in CARDS:
+		if CARDS[k].out != "":
+			source[CARDS[k].out] = "bar" if Lab.is_forge(k) else CARDS[k].icon
 	get_tree().quit_on_go_back = false
 	RenderingServer.set_default_clear_color(BG)
 	for arg in OS.get_cmdline_user_args():
@@ -99,7 +119,9 @@ func load_game() -> void:
 				"There is one Forge now. It smelts whatever ore you link to it, one kind at a time."]
 		elif int(d.lab.get("v", 1)) < 8:
 			notice = ([] if notice.is_empty() else notice + ["* * *"]) + ["What's new", "There is one Forge now. It smelts whatever ore you link to it, one kind at a time.",
-				"Arrows show which way goods go, and links can enter a card from any side.", "A card that is short shows what it gets and what it needs a minute. Tap it to see how to fix it."]
+				"Links can enter a card from any side, and the goods on them point the way they go.", NEWS]
+		elif int(d.lab.get("v", 1)) < 9:
+			notice = ([] if notice.is_empty() else notice + ["* * *"]) + ["What's new", NEWS, "To link a card, drag from the strip at its bottom."]
 	fit()
 
 
@@ -280,9 +302,13 @@ func act(what: String, arg = null) -> void:
 func text(at: Vector2, t: String, size: int, col: Color, align := 0, width := -1.0, strong := false) -> void:
 	var f: Font = bold if strong else font
 	if width > 0.0:   # shrink to fit rather than cut off
-		var w := f.get_string_size(t, HORIZONTAL_ALIGNMENT_LEFT, -1, size).x
-		if w > width:
-			size = maxi(9, floori(size * width / w))
+		var key := [t, size, width, strong]
+		if not fits.has(key):
+			if fits.size() > 3000:
+				fits.clear()
+			var w := f.get_string_size(t, HORIZONTAL_ALIGNMENT_LEFT, -1, size).x
+			fits[key] = size if w <= width else maxi(9, floori(size * width / w))
+		size = fits[key]
 	draw_string(f, at, t, [HORIZONTAL_ALIGNMENT_LEFT, HORIZONTAL_ALIGNMENT_CENTER, HORIZONTAL_ALIGNMENT_RIGHT][align], width, size, col)
 
 
@@ -346,29 +372,125 @@ func box(r: Rect2, col: Color, edge := Color.TRANSPARENT, thick := 0, round_ := 
 	draw_style_box(boxes[key], r)
 
 
-## One card, drawn the same on the board and in the tray: its name, a picture on its
-## skill's colour, and a number on the strip below. The strip fills as the card gets busier.
-func card(at: Vector2, kind: String, line: String, line_col: Color, dim := false, busy := -1.0, flag := []) -> void:
-	var col := Color(Lab.SKILLS[CARDS[kind].skill].col)
+## What a shop sells now: [good, coins a second], the best first.
+func sales(n: Dictionary) -> Array:
+	var sum := {}
+	for l in lab.links:
+		if l.b == n.id:
+			var g := good_of(l)
+			sum[g] = sum.get(g, 0.0) + lab.carry.get(l.id, 0.0) * ITEMS[g][1] * CARDS[n.kind].pay * (1.0 + lab.fx("pay"))
+	var out := sum.keys().map(func(g): return [g, sum[g]])
+	out.sort_custom(func(x, y): return x[1] > y[1])
+	return out
+
+
+func earns(n: Dictionary) -> float:
+	return sales(n).reduce(func(s, x): return s + x[1], 0.0)
+
+
+## What the rows on a card say: [picture, words, number, colour].
+func card_rows(kind: String, flag: Array, n: Dictionary, open_forge: bool) -> Array:
+	var rows := []
+	var c: Dictionary = CARDS[kind]
+	if Lab.is_shop(kind):
+		var sold := sales(n) if not n.is_empty() else []
+		for x in sold.slice(0, 3 if sold.size() < 4 else 2):
+			rows.append([x[0], "", "+%s/s" % fmt(x[1]), TEXT])
+		if sold.size() > 3:
+			rows.append(["", "and %d more" % (sold.size() - 2), "", DIM])
+		if rows.is_empty():
+			rows.append(["", "sells any goods", "", DIM])
+	elif open_forge:
+		rows.append(["", "smelts any ore", "", DIM])
+	elif c["in"].is_empty():
+		rows.append(["", "sells for %s" % fmt(ITEMS[c.out][1]), "", TEXT])
+	else:
+		for g in c["in"]:
+			if n.is_empty():
+				rows.append([g, "%d" % c["in"][g], ITEMS[g][0], TEXT])
+			else:
+				var short: bool = not lab.has_input(n, g) or (not flag.is_empty() and flag[0] == "in" and g in lab.shorts.get(n.id, []) and lab.busy(n) < Lab.FLAT_OUT)
+				rows.append([g, "%d" % c["in"][g], "%s/%s" % [fmt(roundf(lab.gets(n, g) * 60)), fmt(roundf(lab.needs(n, g) * 60))], BAD if short else TEXT])
+	return rows
+
+
+## One card, drawn the same on the board and in the tray: its name, a picture on its skill's
+## colour, a row for each thing it takes, and a strip with what comes out. The strip's edge
+## fills as the card gets busier. `n` is the card itself when it stands on the board.
+func card(at: Vector2, kind: String, line: String, line_col: Color, dim := false, busy := -1.0, flag := [], n := {}) -> void:
+	var c: Dictionary = CARDS[kind]
+	var col := Color(Lab.SKILLS[c.skill].col)
 	var fade := 0.4 if dim else 1.0
 	if dim:
 		col = col.lerp(BG, 0.7)
-	var foot := 34.0
-	box(Rect2(at + Vector2(0, 4), CARD), Color(0, 0, 0, 0.35))
-	box(Rect2(at, CARD), col.lerp(BG, 0.45))
-	box(Rect2(at + Vector2(0, CARD.y - foot), Vector2(CARD.x, foot)), FACE, Color.TRANSPARENT, 0, 11, true)
-	if busy > 0.01:
-		draw_rect(Rect2(at + Vector2(3, CARD.y - foot), Vector2((CARD.x - 6) * busy, 4)), tint(kind))
-	text(at + Vector2(7, 25), CARDS[kind].name, 17, Color(TEXT, fade), 1, CARD.x - 14, true)
-	var big := 64.0 if flag.is_empty() else 56.0   # makes room for the label
-	var pic := Vector2((CARD.x - big) * 0.5, 42 if flag.is_empty() else 61)
-	icon(CARDS[kind].icon, at + pic + Vector2(0, 5), big, Color(BG, 0.45 * fade))
-	icon(CARDS[kind].icon, at + pic, big, Color(tint(kind).lightened(0.3), fade))
+	var deep := col.lerp(BG, 0.82)
+	var open_forge: bool = Lab.is_forge(kind) and (n.is_empty() or lab.ore_of(n) == "")
+	var id: Variant = kind if n.is_empty() else n.id
+	if not said.has(id):
+		said[id] = card_rows(kind, flag, n, open_forge)
+	var rows: Array = said[id]
+	if not boxes.has(col):   # shadow, body and edge in one: boxes are what costs time here
+		var b := StyleBoxFlat.new()
+		b.bg_color = col.lerp(BG, 0.4)
+		b.border_color = col
+		b.set_border_width_all(3)
+		b.set_corner_radius_all(11)
+		b.corner_detail = 5
+		b.shadow_color = Color(0, 0, 0, 0.35)
+		b.shadow_size = 4
+		b.shadow_offset = Vector2(0, 4)
+		boxes[col] = b
+	draw_style_box(boxes[col], Rect2(at, CARD))
+	draw_rect(Rect2(at + Vector2(9, 3), Vector2(CARD.x - 18, 2)), Color(col.lightened(0.45), 0.7 * fade))
+	text(at + Vector2(7, 23), c.name, 17, Color(TEXT, fade), 1, CARD.x - 14, true)
+	# the picture, lit from behind, standing on a floor
+	var art := Rect2(at + Vector2(6, 31), Vector2(CARD.x - 12, CARD.y - FOOT - 35 - rows.size() * 20))
+	draw_rect(art, deep)
+	draw_texture_rect(light, art, false, Color(col, 0.75 * fade))
+	draw_rect(Rect2(art.position.x, art.end.y - 8, art.size.x, 8), Color(deep, 0.75))
+	var head := 0.0 if flag.is_empty() else 24.0   # makes room for the label
+	var big := minf(64.0 if n.is_empty() else 56.0, art.size.y - head - 6.0)
+	var pic := Vector2(art.get_center().x - big * 0.5, art.end.y - 4 - big if head > 0 or art.size.y < 72 else art.get_center().y - big * 0.5 + 2)
+	if busy > 0.01 and n.get("left", 0.0) <= 0.0:
+		pic.y -= absf(sin(clock * 2.5 + at.x)) * 2.0
+	icon(c.icon, pic + Vector2(3, 3), big, Color(0, 0, 0, 0.45 * fade))
+	icon(c.icon, pic, big, Color(tint(kind).lightened(0.3), fade))
 	if not flag.is_empty():
-		box(Rect2(at + Vector2(3, 33), Vector2(CARD.x - 6, 25)), BAD if flag[0] == "in" else FULL, Color.TRANSPARENT, 0, 4)
-		text(at + Vector2(8, 51), flag[1] if flag.size() < 5 else "%s %s/%s" % [flag[1], fmt(roundf(flag[3] * 60)), fmt(roundf(flag[4] * 60))], 17, BG, 1, CARD.x - 16, true)
-	text(at + Vector2(7, CARD.y - 9), line, 18, Color(line_col, fade), 1, CARD.x - 14)
-	box(Rect2(at, CARD), Color.TRANSPARENT, col, 3)
+		draw_rect(Rect2(art.position, Vector2(art.size.x, 23)), BAD if flag[0] == "in" else FULL)
+		text(art.position + Vector2(4, 17), flag[1] if flag.size() < 5 else "low on %s" % flag[1], 16, BG, 1, art.size.x - 8, true)
+	if not n.is_empty():
+		text(Vector2(art.position.x + 2, art.end.y - 5), "size", 12, Color(TEXT, 0.75 * fade))
+		text(Vector2(art.position.x + 4, art.end.y - 5), str(n.tier), 17, Color(TEXT, fade), 2, art.size.x - 5, true)
+	# the rows
+	var y := art.end.y
+	draw_rect(Rect2(at.x + 3, y, CARD.x - 6, at.y + CARD.y - FOOT - y), col.lerp(BG, 0.88))
+	draw_rect(Rect2(at.x + 3, y, CARD.x - 6, 1), Color(col, 0.6 * fade))
+	y += 1
+	for r in rows:
+		if r[0] != "":
+			var number: bool = r[2] != "" and r[1] != ""
+			if number:
+				text(Vector2(at.x + 9, y + 16), r[1], 15, Color(TEXT, fade), 0, 14, true)
+			icon(source[r[0]], Vector2(at.x + (24 if number else 10), y + 3), 16, Color(Color(ITEMS[r[0]][2]), fade))
+			text(Vector2(at.x + 44, y + 16), r[2], 15, Color(r[3], fade), 2, CARD.x - 53, r[3] == BAD)
+		else:
+			text(Vector2(at.x + 8, y + 16), r[1], 14, Color(r[3], fade), 1, CARD.x - 16)
+		y += 20
+	# the strip: what comes out, and how much
+	var foot := Rect2(at + Vector2(0, CARD.y - FOOT), Vector2(CARD.x, FOOT))
+	var lo := foot.position + Vector2(3, 0)
+	var hi := foot.end - Vector2(3, 3)
+	draw_colored_polygon(PackedVector2Array([lo, Vector2(hi.x, lo.y), Vector2(hi.x, hi.y - 8), hi - Vector2(0.6, 5), hi - Vector2(2.3, 2.3), hi - Vector2(5, 0.6),
+		Vector2(hi.x - 8, hi.y), Vector2(lo.x + 8, hi.y), Vector2(lo.x + 5, hi.y - 0.6), Vector2(lo.x + 2.3, hi.y - 2.3), Vector2(lo.x + 0.6, hi.y - 5), Vector2(lo.x, hi.y - 8)]), FACE)
+	draw_rect(Rect2(foot.position + Vector2(3, 0), Vector2(CARD.x - 6, 3)), BG)
+	if n.get("left", 0.0) > 0.0:
+		draw_rect(Rect2(foot.position + Vector2(3, 0), Vector2((CARD.x - 6) * clampf(1.0 - n.left / Lab.build_time(n.tier), 0.0, 1.0), 3)), GOLD)
+		text(foot.position + Vector2(7, 16), "size %d in %s" % [n.tier + 1, span(n.left)], 13, GOLD, 1, CARD.x - 14)
+	else:
+		if busy > 0.01:
+			draw_rect(Rect2(foot.position + Vector2(3, 0), Vector2((CARD.x - 6) * busy, 3)), tint(kind))
+		text(foot.position + Vector2(7, 16), "coins" if Lab.is_shop(kind) else "bars" if open_forge else ITEMS[c.out][0], 13, Color(DIM, fade), 1, CARD.x - 14)
+	text(foot.position + Vector2(7, 33), line, 18, Color(line_col, fade), 1, CARD.x - 14, true)
 
 
 ## The gold edge of a card that is chosen or can take a wire.
@@ -378,6 +500,10 @@ func ring(r: Rect2) -> void:
 
 func _draw() -> void:
 	hits.clear()
+	if clock > said_t or clock < said_t - 1.0 or said_for != [lab, lab.links.size(), lab.nodes.size()]:
+		said.clear()
+		said_t = clock + 0.25
+		said_for = [lab, lab.links.size(), lab.nodes.size()]
 	lay_wires()
 	if page == "":
 		_board()
@@ -415,25 +541,16 @@ func _board() -> void:
 		var col := Color(ITEMS[good_of(l)][2])
 		var flow: float = lab.carry.get(l.id, 0.0)
 		if picked == l.id:
-			draw_polyline(pts, TEXT, 9.0)
-		draw_polyline(pts, Color(col, 0.9 if flow > 0.0 else 0.3), 4.0)
+			draw_polyline(curves.get(l.id, pts), TEXT, 11.0, true)
+		if not curves.has(l.id):
+			curves[l.id] = curve(pts)
+		draw_polyline(curves[l.id], col.lerp(BG, 0.35 if flow > 0.0 else 0.7), 5.0, true)
 		if flow > 0.0:
-			var length := 0.0
-			for i in range(1, pts.size()):
-				length += pts[i - 1].distance_to(pts[i])
-			var d := fposmod(clock * 70.0, 130.0)
-			while d < length - 28.0:   # the arrow at the end takes over there
-				var spot := along(pts, d)
-				arrow(spot[0] + spot[1].normalized() * 9.0, spot[1], 19.0, col.lightened(0.3))
-				d += 130.0
+			arrows(curves[l.id], fposmod(clock * 60.0, 56.0), 56.0, col.lightened(0.35))
+	var seen := Rect2(cam, vs / zoom).grow(20)
 	for n in lab.nodes:
-		_node(n)
-	for l in lab.links:   # where each link goes in
-		var pts: PackedVector2Array = paths.get(l.id, PackedVector2Array())
-		if pts.size() > 1:
-			var way := pts[-1] - pts[-2]
-			arrow(pts[-1] + way.normalized() * 7.0, way, 27.0, BG)
-			arrow(pts[-1] + way.normalized() * 4.0, way, 21.0, Color(ITEMS[good_of(l)][2]))
+		if seen.intersects(Rect2(n.pos, CARD)):
+			_node(n)
 	if mode == "wire" and moved:
 		var good: String = CARDS[held.kind].out
 		var to = wire_target(finger) if finger.y < low() else null
@@ -443,8 +560,7 @@ func _board() -> void:
 		var pts := PackedVector2Array([a, Vector2(a.x, (a.y + end.y) * 0.5), Vector2(end.x, (a.y + end.y) * 0.5), end])
 		if to and lab.cant_link(held, to) == "":
 			pts = route(a, to.pos, 0.5, ITEMS.keys().find(good), held.id)
-		draw_polyline(pts, col, 4.0)
-		arrow(pts[-1], pts[-1] - pts[-2], 24.0, col)
+		draw_polyline(curve(pts), col, 5.0, true)
 	if mode == "new" and finger.y < low():
 		ring(Rect2(free_spot(world(finger) - CARD * Vector2(0.5, 0.75)), CARD))
 	draw_set_transform(Vector2.ZERO)
@@ -457,45 +573,13 @@ func _node(n: Dictionary) -> void:
 	var r: float = lab.run.get(n.id, 0.0)
 	var line := "%s/min" % fmt(r * 60.0)
 	if shop:
-		var coins := 0.0
-		for l in lab.links:
-			if l.b == n.id:
-				coins += lab.carry.get(l.id, 0.0) * ITEMS[good_of(l)][1]
-		line = "+%s/s" % fmt(coins * CARDS[n.kind].pay * (1.0 + lab.fx("pay")))
+		line = "+%s/s" % fmt(earns(n))
 	var flag: Array = lab.flags.get(n.id, [])
-	card(n.pos, n.kind, line, TEXT if r > 0.0 else DIM, aim and not takes, lab.busy(n), flag)
-	if n.left > 0.0:
-		var pill := Rect2(n.pos + Vector2(12, CARD.y - 64), Vector2(CARD.x - 24, 26))
-		box(pill, BG, Color.TRANSPARENT, 0, 8)
-		draw_rect(Rect2(pill.position + Vector2(6, 21), Vector2((pill.size.x - 12) * clampf(1.0 - n.left / Lab.build_time(n.tier), 0.0, 1.0), 3)), GOLD)
-		text(pill.position + Vector2(4, 18), span(n.left), 17, GOLD, 1, pill.size.x - 8, true)
+	card(n.pos, n.kind, line, TEXT if r > 0.0 else DIM, aim and not takes, lab.busy(n), flag, n)
 	if glow.has(n.id):
 		box(Rect2(n.pos, CARD).grow(10.0 * (1.0 - glow[n.id])), Color.TRANSPARENT, GOLD, 4, 14)
 	if takes or chosen == n.id:
 		ring(Rect2(n.pos, CARD))
-	var fed: Array = lab.links.filter(func(l): return l.b == n.id)
-	if not shop:
-		_port(out_port(n), tint(n.kind), lab.links.any(func(l): return l.a == n.id))
-	elif fed.is_empty():
-		_port(in_port(n, ""), tint(n.kind), false)
-	for g in CARDS[n.kind]["in"]:
-		if not fed.any(func(l): return good_of(l) == g):
-			_port(in_port(n, g), Color(ITEMS[g][2]), false)
-	if not flag.is_empty() and not aim:   # and a ring beats round the spot it is about
-		var spots := [out_port(n)]
-		if shop or flag[0] == "in":
-			spots = fed.filter(func(l): return (shop or good_of(l) == flag[2]) and paths.has(l.id)).map(func(l): return paths[l.id][-1])
-			if spots.is_empty():
-				spots = [in_port(n, flag[2])]
-		for at in spots:
-			draw_arc(at, 16.0 + 2.5 * sin(clock * 4.0), 0.0, TAU, 24, BAD if flag[0] == "in" else FULL, 3.5)
-
-
-## A filled dot has a link, an open one wants one.
-func _port(at: Vector2, col: Color, on: bool) -> void:
-	draw_circle(at, 9.0, col)
-	if not on:
-		draw_circle(at, 5.5, BG)
 
 
 ## Things that float over the board: the steps, the remove button, the view button.
@@ -534,8 +618,9 @@ func _guide() -> void:
 			var x = first(["copper_mine", "smelter"][lab.guide])
 			var y = first(["smelter", "market"][lab.guide])
 			if x and y:
-				a = screen(out_port(x))
-				b = screen(in_port(y, CARDS[x.kind].out))
+				a = screen(out_port(x) - Vector2(0, FOOT * 0.5))
+				b = screen(y.pos + CARD * 0.5)
+				draw_rect(Rect2(screen(x.pos + Vector2(0, CARD.y - FOOT)), Vector2(CARD.x, FOOT) * zoom).grow(4 + 2 * sin(clock * 5.0)), GOLD, false, 4.0)
 		2:
 			if chosen == null:
 				for n in lab.nodes:
@@ -547,8 +632,10 @@ func _guide() -> void:
 				b = Vector2(a.x, low() - 160)
 	if a != Vector2.INF:
 		var t := fposmod(clock * 0.6, 1.0)
+		var d := (b - a).normalized()
 		draw_dashed_line(a, b, Color(GOLD, 0.5), 3.0, 10.0)
-		draw_circle(a.lerp(b, smoothstep(0.0, 0.8, t)), 15.0, Color(GOLD, 0.9 * (1.0 - smoothstep(0.85, 1.0, t))))
+		var at := a.lerp(b, smoothstep(0.0, 0.8, t))
+		draw_colored_polygon(PackedVector2Array([at + d * 20, at - d * 14 + d.orthogonal() * 17, at - d * 14 - d.orthogonal() * 17]), Color(GOLD, 1.0 - smoothstep(0.85, 1.0, t)))
 
 
 func _bar() -> void:
@@ -629,10 +716,12 @@ func _panel() -> void:
 	var y := low()
 	draw_rect(Rect2(0, y, vs.x, PANEL_H), SHEET)
 	draw_rect(Rect2(0, y, vs.x, 5), Color(Lab.SKILLS[CARDS[n.kind].skill].col))
-	card(Vector2(24, y + 24), n.kind, "size %d" % n.tier, TEXT, false, lab.busy(n))
+	card(Vector2(24, y + 24), n.kind, "%s/min" % fmt(lab.run.get(n.id, 0.0) * 60.0) if not Lab.is_shop(n.kind) else "+%s/s" % fmt(earns(n)), TEXT, false, lab.busy(n), lab.flags.get(n.id, []), n)
 	text(Vector2(168, y + 62), CARDS[n.kind].name, 32, TEXT, 0, vs.x - 270, true)
 	var lines := []
 	var what := "Smelts whatever ore you link to it, one kind at a time." if Lab.is_forge(n.kind) and lab.ore_of(n) == "" else recipe(n.kind)
+	if not Lab.is_shop(n.kind):
+		what += " Sells for %s each." % fmt(ITEMS[CARDS[n.kind].out][1])
 	for t in fold(what, 21, vs.x - 192):
 		lines.append([t, TEXT])
 	if not (Lab.is_forge(n.kind) and lab.ore_of(n) == ""):
@@ -656,7 +745,7 @@ func _panel() -> void:
 	for s in [Vector2(12, 12), Vector2(12, -12)]:
 		draw_line(x.get_center() - s, x.get_center() + s, DIM, 4.0)
 	button(x, "close")
-	var up := Rect2(24, y + 278, vs.x - 254, 102)
+	var up := Rect2(24, y + 308, vs.x - 254, 102)
 	if n.left > 0.0:
 		box(up, FACE)
 		text(up.position + Vector2(10, 44), "Building size %d" % (n.tier + 1), 28, TEXT, 1, up.size.x - 20, true)
@@ -670,7 +759,7 @@ func _panel() -> void:
 	else:
 		box(up, FACE)
 		text(up.position + Vector2(10, 60), "As big as it gets", 26, DIM, 1, up.size.x - 20)
-	var sl := Rect2(vs.x - 214, y + 278, 190, 102)
+	var sl := Rect2(vs.x - 214, y + 308, 190, 102)
 	box(sl, BAD if sure else FACE)
 	text(sl.position + Vector2(8, 44), "Sure?" if sure else "Sell", 28, BG if sure else TEXT, 1, sl.size.x - 16, true)
 	text(sl.position + Vector2(8, 78), "+" + fmt(lab.worth(n)), 21, BG if sure else DIM, 1, sl.size.x - 16)
