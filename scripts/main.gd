@@ -510,7 +510,7 @@ func _panel() -> void:
 		var can: bool = lab.credits >= lab.up_cost(n)
 		draw_rect(up, GOLD if can else FACE)
 		text(up.position + Vector2(10, 44), "Upgrade for %s" % fmt(lab.up_cost(n)), 28, BG if can else DIM, 1, up.size.x - 20, true)
-		text(up.position + Vector2(10, 78), "%s twice as much" % ("Sells" if Lab.is_shop(n.kind) else "Makes"), 21, BG if can else DIM, 1, up.size.x - 20)
+		text(up.position + Vector2(10, 78), "%s half as much again" % ("Sells" if Lab.is_shop(n.kind) else "Makes"), 21, BG if can else DIM, 1, up.size.x - 20)
 		button(up, "up")
 	else:
 		draw_rect(up, FACE)

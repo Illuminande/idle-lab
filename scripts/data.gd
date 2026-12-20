@@ -58,9 +58,9 @@ const CARDS := {
 	"bakery": {"name": "Bakery", "icon": "bakery", "skill": "farming", "lv": 8, "cost": 500.0, "rate": 0.5, "in": {"flour": 1, "charcoal": 1}, "out": "bread"},
 	"brewery": {"name": "Brewery", "icon": "potion", "skill": "farming", "lv": 28, "cost": 12000.0, "rate": 0.25, "in": {"wheat": 4, "barrel": 1}, "out": "ale"},
 	"kitchen": {"name": "Feast Hall", "icon": "tavern", "skill": "farming", "lv": 48, "cost": 150000.0, "rate": 0.125, "in": {"bread": 8, "ale": 2}, "out": "feast"},
-	"market": {"name": "Market", "icon": "uplink", "skill": "uploading", "lv": 1, "cost": 60.0, "rate": 1.0, "in": {}, "out": "", "pay": 1.0},
-	"merchant": {"name": "Merchant", "icon": "wagon", "skill": "uploading", "lv": 30, "cost": 15000.0, "rate": 0.5, "in": {}, "out": "", "pay": 1.5},
-	"palace": {"name": "Royal Court", "icon": "guildhall", "skill": "uploading", "lv": 58, "cost": 600000.0, "rate": 0.25, "in": {}, "out": "", "pay": 2.5},
+	"market": {"name": "Market", "icon": "uplink", "skill": "uploading", "lv": 1, "cost": 60.0, "rate": 1.0, "in": {}, "out": "", "pay": 1.0, "worth": 10.0},
+	"merchant": {"name": "Merchant", "icon": "wagon", "skill": "uploading", "lv": 30, "cost": 15000.0, "rate": 0.5, "in": {}, "out": "", "pay": 1.5, "worth": 100.0},
+	"palace": {"name": "Royal Court", "icon": "guildhall", "skill": "uploading", "lv": 58, "cost": 600000.0, "rate": 0.25, "in": {}, "out": "", "pay": 2.5, "worth": 800.0},
 }
 
 ## Relics work from the moment they are found. tier 1 common .. 4 legendary. Effects:

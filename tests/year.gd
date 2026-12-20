@@ -13,26 +13,54 @@ func _initialize() -> void:
 	lab.rng.seed = int(a[2]) if a.size() > 2 else 1
 	lab.start()
 	wire(lab)
-	var marks := [120, 600, 1800, 3600, 4 * 3600, 86400, 3 * 86400, 7 * 86400, 14 * 86400, 30 * 86400, 60 * 86400, 120 * 86400, 180 * 86400, 270 * 86400, 365 * 86400, 500 * 86400]
 	var t := 0.0
 	var done := {}
+	var n := 0
+	var sum := [0, 0.0, 0.0, 0]   # visits, taps, minutes and waits since the last line
 	while t < days * 86400.0 and done.size() < 5:
-		play(lab)
-		var dt := 20.0 if t < 1800 else 120.0 if t < 7200 else 86400.0 / visits
-		lab.advance(dt, 7200.0 if t > 3 * 86400 else 600.0)
-		t += dt
+		# stay while the next thing is less than three minutes off, then come back later
+		var was := taps
+		var began := t
+		var wait_ := 0.0
+		while true:
+			play(lab)
+			wait_ = next_in(lab)
+			if wait_ > 180.0 or t - began > 3600.0:
+				break
+			var dt := maxf(5.0, wait_)
+			lab.advance(dt)
+			t += dt
+		n += 1
+		sum = [sum[0] + 1, sum[1] + taps - was, sum[2] + (t - began) / 60.0, sum[3] + wait_ / 3600.0]
+		var day := t / 86400.0
+		if n <= 12 or (day < 8 and n % 3 == 0) or n % 90 == 0:
+			print("%7s  Lv %s  cards %d  size %d  %s/s | a visit: %.1f upgrades or cards, %.1f min, then next thing in %.1fh | relics %d" % [when(t), "/".join(Lab.SKILLS.keys().map(func(k): return str(lab.level(k)))), lab.nodes.size(), lab.nodes.reduce(func(m, x): return maxi(m, x.tier), 0), short(lab.rate), float(sum[1]) / sum[0], sum[2] / sum[0], sum[3] / sum[0], lab.relics.size()])
+			sum = [0, 0.0, 0.0, 0]
+		var gap: float = 86400.0 / visits
+		lab.advance(gap, 7200.0 if day > 3 else 600.0)
+		t += gap
 		for e in lab.events:
-			if e.k == "level" and not e.new.is_empty() and t < 60 * 86400:
+			if e.k == "level" and not e.new.is_empty():
 				print("      opens %s at %s" % [", ".join(e.new), when(t)])
 		lab.events.clear()
 		for k in Lab.SKILLS:
 			if lab.level(k) >= 99 and not done.has(k):
 				done[k] = true
 				print("  ** %s 99 at %s" % [k, when(t)])
-		if not marks.is_empty() and t >= marks[0]:
-			marks.pop_front()
-			print("%7s  Lv %s  cards %d  top size %d  %s/s  bank %s  relics %d  taps %d" % [when(t), "/".join(Lab.SKILLS.keys().map(func(k): return str(lab.level(k)))), lab.nodes.size(), lab.nodes.reduce(func(m, n): return maxi(m, n.tier), 0), short(lab.rate), short(lab.credits), lab.relics.size(), taps])
 	quit()
+
+
+## Seconds until something worth buying can be bought.
+func next_in(lab) -> float:
+	lab.solve()
+	var least := INF
+	for x in lab.nodes:
+		if lab.busy(x) > 0.95:
+			least = minf(least, lab.up_cost(x))
+	for k in Lab.CARDS:
+		if lab.open(k) and lab.count(k) == 0:
+			least = minf(least, lab.cost(k))
+	return maxf(0.0, least - lab.credits) / maxf(lab.rate, 0.01)
 
 
 func when(t: float) -> String:
@@ -59,7 +87,7 @@ func play(lab) -> void:
 	for k in Lab.CARDS:
 		if lab.open(k) and lab.count(k) == 0 and lab.buy(k, Vector2.ZERO) != null:
 			wire(lab)
-			taps += 3
+			taps += 1
 	for i in 60:
 		lab.solve()
 		var best = null
@@ -68,7 +96,7 @@ func play(lab) -> void:
 				best = n
 		if best == null or not lab.upgrade(best):
 			break
-		taps += 2
+		taps += 1
 
 
 func short(v: float) -> String:

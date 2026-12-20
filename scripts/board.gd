@@ -71,7 +71,7 @@ func say(t: String, col := TEXT, secs := 2.6) -> void:
 static func fmt(v: float) -> String:
 	if v < 1000.0:
 		return str(floori(v)) if v >= 100.0 or is_equal_approx(v, roundf(v)) else "%.1f" % v
-	for u in [[1e18, "Qi"], [1e15, "Qa"], [1e12, "T"], [1e9, "B"], [1e6, "M"], [1e3, "K"]]:
+	for u in [[1e21, "Sx"], [1e18, "Qi"], [1e15, "Qa"], [1e12, "T"], [1e9, "B"], [1e6, "M"], [1e3, "K"]]:
 		if v >= u[0]:
 			var x: float = v / u[0]
 			var d := 2 if x < 10 else 1 if x < 100 else 0

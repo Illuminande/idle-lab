@@ -11,14 +11,21 @@ const SKILLS := Data.SKILLS
 const RELICS := Data.RELICS
 
 const MAX_LV := 99
-const MAX_SIZE := 30
+const MAX_SIZE := 200
 const LV_SPEED := 0.02       # a skill's cards run 2% faster for every level
 const COPY := 4.0            # each further card of a kind costs this much more
-const UP_COST := 2.0         # the first upgrade, in prices of the card...
-const UP_GROW := 4.0         # ...and how much more each one after that
-const XP_CARD := 0.45         # xp a second from a busy level 1 card
+const GROW := 1.5           # what one upgrade does to a card's output
+## An upgrade's price is the seconds of the card's own work it takes to earn. That climbs
+## fast over the first sizes, which makes the wall, and then slowly.
+const WAIT := 12.0
+const WAIT_EARLY := 2.4
+const WAIT_LATE := 1.03
+const WALL := 8              # the size where it turns
+const XP_CARD := 0.45        # xp a second from a busy level 1 card
 const XP_LV := 0.005         # what each level a card needs adds to that, as a share
 const XP_SIZE := 0.06        # and each upgrade
+const XP_99 := 1.0e8
+const XP_CURVE := 4.6
 const BACK := 0.5            # what a used card sells for
 const AWAY_MAX := 86400.0
 const FIND_DAYS := 2.5       # days of work to the first relic. Later ones are slower
@@ -79,17 +86,10 @@ func node_by_id(id):
 
 # ---------------- levels ----------------
 
-static var _table := PackedFloat64Array()
-
-## Total xp a level takes: under 100 for level 2, about 100 million for 99.
+## Total xp a level takes. A power curve: each level takes longer than the last, but the
+## late ones are still days apart, not months.
 static func xp_for(lv: int) -> float:
-	if _table.is_empty():
-		var sum := 0.0
-		_table.append_array([0.0, 0.0])
-		for i in range(1, MAX_LV):
-			sum += floorf(i + 300.0 * pow(2.0, i / 5.6))
-			_table.append(floorf(sum / 4.0))
-	return _table[clampi(lv, 1, MAX_LV)]
+	return floorf(XP_99 * pow((clampi(lv, 1, MAX_LV) - 1) / 98.0, XP_CURVE))
 
 
 func level(skill: String) -> int:
@@ -172,7 +172,14 @@ func cost(kind: String) -> float:
 
 
 func up_cost(n: Dictionary) -> float:
-	return CARDS[n.kind].cost * UP_COST * pow(UP_GROW, n.tier - 1)
+	return up_price(n.kind, n.tier)
+
+
+## The price of going from this size to the next.
+static func up_price(kind: String, size: int) -> float:
+	var c: Dictionary = CARDS[kind]
+	var worth_: float = c.rate * (ITEMS[c.out][1] if c.out != "" else c.worth)
+	return ceilf(worth_ * pow(GROW, size - 1) * WAIT * pow(WAIT_EARLY, mini(size, WALL) - 1) * pow(WAIT_LATE, maxi(size - WALL, 0)))
 
 
 func buy(kind: String, pos: Vector2):
@@ -196,7 +203,7 @@ func upgrade(n: Dictionary) -> bool:
 func worth(n: Dictionary) -> float:
 	var sum: float = CARDS[n.kind].cost * pow(COPY, count(n.kind) - 1)
 	for t in range(1, n.tier):
-		sum += CARDS[n.kind].cost * UP_COST * pow(UP_GROW, t - 1)
+		sum += up_price(n.kind, t)
 	return floorf(sum * (BACK if n.made > 0.0 else 1.0))
 
 
@@ -253,7 +260,7 @@ func speed(kind: String) -> float:
 
 ## The most a card can make or sell in a second.
 func capacity(n: Dictionary) -> float:
-	return CARDS[n.kind].rate * pow(2.0, n.tier - 1) * speed(n.kind)
+	return CARDS[n.kind].rate * pow(GROW, n.tier - 1) * speed(n.kind)
 
 
 ## Shares `amount` out so that small asks are met in full and the rest is split evenly.
@@ -530,15 +537,18 @@ func tidy() -> void:
 
 func to_dict() -> Dictionary:
 	var ns := nodes.map(func(n): return {"id": n.id, "kind": n.kind, "x": n.pos.x, "y": n.pos.y, "tier": n.tier, "made": n.made})
-	return {"v": 5, "nodes": ns, "links": links.duplicate(true), "xp": xp.duplicate(), "relics": relics.keys(),
+	return {"v": 6, "nodes": ns, "links": links.duplicate(true), "xp": xp.duplicate(), "relics": relics.keys(),
 		"credits": credits, "played": played, "guide": guide, "next_id": _next}
 
 
 func from_dict(d: Dictionary) -> void:
 	var v := int(d.get("v", 1))
+	if v == 5:   # only the first trial of this version wrote these
+		start()
+		return
 	credits = float(d.get("credits", 0.0))
 	played = float(d.get("played", 0.0))
-	guide = int(d.get("guide", -1)) if v >= 5 else -1
+	guide = int(d.get("guide", -1)) if v >= 6 else -1
 	if v < 5:
 		_from_old(d)
 	else:
@@ -560,6 +570,7 @@ func from_dict(d: Dictionary) -> void:
 				tier = 1 + ceili(log(tier) / log(2.0))
 			if kind == "":
 				credits += old_worth(str(n.kind), tier)
+			tier = 1 + ceili((tier - 1) * log(2.0) / log(GROW))   # and now it adds half
 		if not CARDS.has(kind):
 			continue
 		var m := {"id": int(n.id), "kind": kind, "pos": Vector2(n.x, n.y), "tier": clampi(tier, 1, MAX_SIZE), "made": float(n.get("made", 0.0))}
@@ -583,7 +594,7 @@ static func old_worth(kind: String, tier: int) -> float:
 	var c: float = Data.OLD_COST.get(kind, 0.0)
 	var sum := c
 	for t in range(1, tier):
-		sum += c * UP_COST * pow(UP_GROW, t - 1)
+		sum += c * 2.0 * pow(4.0, t - 1)
 	return sum
 
 
