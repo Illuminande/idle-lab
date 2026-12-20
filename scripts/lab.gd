@@ -36,10 +36,13 @@ const AWAY_MAX := 86400.0
 const FIND_DAYS := 2.5       # days of work to the first relic. Later ones are slower
 const ROUNDS := 32
 const FLAT_OUT := 0.96      # busier than this counts as working all it can
+## The Forge is one card on screen. Which of these it is follows from the ore linked to it.
+const FORGE := "smelter"
+const ORES := {"copper_ore": "smelter", "iron_ore": "iron_smelter", "silver_ore": "silver_smelter", "gold_ore": "gold_smelter", "star_ore": "star_smelter"}
 const SIZE := Vector2(120, 158)
 const GRID := 30.0
 
-var nodes: Array = []    # {id, kind, pos, tier, made, left}. left: seconds until an upgrade is built
+var nodes: Array = []    # {id, kind, pos, tier, made, left, paid}. left: seconds until an upgrade is built
 var links: Array = []    # {id, a, b}
 var xp := {}
 var relics := {}
@@ -52,7 +55,8 @@ var rng := RandomNumberGenerator.new()
 # worked out by solve()
 var run := {}            # card id -> goods a second made (or sold)
 var full := {}           # card id -> the most it could do
-var flags := {}          # card id -> ["in" or "out", a few words, the good], when something holds it back
+var flags := {}          # card id -> ["in" or "out", a few words, the good, gets, needs], when something holds it back
+var shorts := {}         # card id -> every good it can't get more of
 var carry := {}          # wire id -> goods a second
 var rate := 0.0          # coins a second
 var xp_rate := {}
@@ -78,7 +82,7 @@ func start() -> void:
 
 
 func add(kind: String, pos: Vector2) -> Dictionary:
-	var n := {"id": _next, "kind": kind, "pos": pos, "tier": 1, "made": 0.0, "left": 0.0}
+	var n := {"id": _next, "kind": kind, "pos": pos, "tier": 1, "made": 0.0, "left": 0.0, "paid": CARDS[kind].cost}
 	_next += 1
 	nodes.append(n)
 	_by_id[n.id] = n
@@ -132,10 +136,14 @@ func _learn(skill: String, amount: float) -> void:
 	if _lv[skill] > was:
 		dirty = true
 		var fresh := []
+		var ores := []
 		for k in CARDS:
 			if CARDS[k].skill == skill and CARDS[k].lv > was and CARDS[k].lv <= _lv[skill]:
-				fresh.append(CARDS[k].name)
-		events.append({"k": "level", "skill": skill, "lv": _lv[skill], "new": fresh})
+				if is_forge(k):
+					ores.append(ITEMS[ORES.find_key(k)][0])
+				else:
+					fresh.append(CARDS[k].name)
+		events.append({"k": "level", "skill": skill, "lv": _lv[skill], "new": fresh, "ores": ores})
 
 
 func open(kind: String) -> bool:
@@ -170,12 +178,21 @@ static func relic_text(id: String) -> String:
 
 # ---------------- buying and selling ----------------
 
+static func is_forge(kind: String) -> bool:
+	return kind in ORES.values()
+
+
+## What a card counts as in the shop: every Forge is the same card.
+static func sold_as(kind: String) -> String:
+	return FORGE if is_forge(kind) else kind
+
+
 func count(kind: String) -> int:
-	return nodes.reduce(func(c, n): return c + (1 if n.kind == kind else 0), 0)
+	return nodes.reduce(func(c, n): return c + (1 if sold_as(n.kind) == sold_as(kind) else 0), 0)
 
 
 func cost(kind: String) -> float:
-	return copy_cost(kind, count(kind))
+	return copy_cost(sold_as(kind), count(kind))
 
 
 ## The price when you already have this many.
@@ -199,13 +216,16 @@ func buy(kind: String, pos: Vector2):
 	if not open(kind) or credits < c:
 		return null
 	credits -= c
-	return add(kind, pos)
+	var n := add(kind, pos)
+	n.paid = c
+	return n
 
 
 func upgrade(n: Dictionary) -> bool:
 	if n.tier >= MAX_SIZE or n.left > 0.0 or credits < up_cost(n):
 		return false
 	credits -= up_cost(n)
+	n.paid += up_cost(n)
 	n.left = build_time(n.tier)
 	return true
 
@@ -225,10 +245,7 @@ func next_built() -> float:
 
 ## Everything back for a card that never worked, half for one that did.
 func worth(n: Dictionary) -> float:
-	var sum: float = copy_cost(n.kind, count(n.kind) - 1)
-	for t in range(1, n.tier + (1 if n.left > 0.0 else 0)):
-		sum += up_price(n.kind, t)
-	return floorf(sum * (BACK if n.made > 0.0 else 1.0))
+	return floorf(n.paid * (BACK if n.made > 0.0 else 1.0))
 
 
 func sell(n: Dictionary) -> float:
@@ -247,27 +264,60 @@ static func is_shop(kind: String) -> bool:
 	return CARDS[kind].has("pay")
 
 
-## Why this wire can't be, or "" when it can.
+## Why this link can't be, or "" when it can.
 func cant_link(a: Dictionary, b: Dictionary) -> String:
 	if a.id == b.id or is_shop(a.kind):
 		return "That can't go there."
-	var out: String = CARDS[a.kind].out
-	if not is_shop(b.kind) and not CARDS[b.kind]["in"].has(out):
-		return "%s doesn't use %s." % [CARDS[b.kind].name, ITEMS[out][0]]
 	for l in links:
 		if l.a == a.id and l.b == b.id:
-			return "Already wired."
+			return "Already linked."
+	var out: String = CARDS[a.kind].out
+	if is_shop(b.kind) or CARDS[b.kind]["in"].has(out):
+		return ""
+	if is_forge(b.kind):
+		var on := ore_of(b)
+		if ORES.has(out):
+			var k: String = ORES[out]
+			if not open(k):
+				return "Smelting %s needs %s level %d." % [ITEMS[out][0], SKILLS[CARDS[k].skill].name, CARDS[k].lv]
+			return "" if on == "" else "This Forge is busy with %s. Build another Forge, or pull that link off first." % ITEMS[on][0]
+		return "Link an ore to the Forge first." if on == "" else "A Forge needs no %s for %s." % [ITEMS[out][0], ITEMS[on][0]]
+	return "%s doesn't use %s." % [CARDS[b.kind].name, ITEMS[out][0]]
+
+
+## The ore linked to a Forge, or "".
+func ore_of(n: Dictionary) -> String:
+	for l in links:
+		if l.b == n.id and ORES.has(_good(l)):
+			return _good(l)
 	return ""
 
 
 func link(a: Dictionary, b: Dictionary):
 	if cant_link(a, b) != "":
 		return null
+	var out: String = CARDS[a.kind].out
+	if is_forge(b.kind) and ORES.has(out) and ORES[out] != b.kind:
+		_turn_forge(b, ORES[out])
 	var l := {"id": _next, "a": a.id, "b": b.id}
 	_next += 1
 	links.append(l)
 	dirty = true
 	return l
+
+
+## A Forge takes up another ore. Links that make no sense any more come off.
+func _turn_forge(n: Dictionary, kind: String) -> void:
+	n.kind = kind
+	var c: Dictionary = CARDS[kind]
+	links = links.filter(func(l):
+		if l.b == n.id:
+			return c["in"].has(_good(l))
+		if l.a == n.id:
+			var to: String = _by_id[l.b].kind
+			return is_shop(to) or CARDS[to]["in"].has(c.out)
+		return true)
+	events.append({"k": "forge", "id": n.id})
 
 
 func unlink(id: int) -> void:
@@ -449,6 +499,7 @@ func _good(l: Dictionary) -> String:
 ## first which cards could make more if asked, then, from the shops back, who wants more.
 func _find_limits(order: Array, ins: Array, outs: Array, at: Dictionary) -> void:
 	flags.clear()
+	shorts.clear()
 	var can := []       # card -> it could make more if somebody took it
 	var tight := []     # card -> the goods it can't get more of
 	for i in order.size():
@@ -460,6 +511,7 @@ func _find_limits(order: Array, ins: Array, outs: Array, at: Dictionary) -> void
 				if not Array(ins[i][g]).any(func(w): return can[at[links[w].a]]):
 					t.append(takes[g])
 		tight.append(t)
+		shorts[n.id] = t
 		can.append(t.is_empty() and busy(n) < FLAT_OUT)
 	var wants := []     # card -> something after it would take more
 	wants.resize(order.size())
@@ -481,41 +533,73 @@ func _find_limits(order: Array, ins: Array, outs: Array, at: Dictionary) -> void
 		var takes: Array = CARDS[n.kind]["in"].keys()
 		for g in takes.size():
 			if ins[i][g].is_empty() and not flags.has(n.id):
-				flags[n.id] = ["in", "no " + ITEMS[takes[g]][0], takes[g]]
+				flags[n.id] = ["in", "no " + ("ore" if is_forge(n.kind) and ORES.has(takes[g]) else ITEMS[takes[g]][0]), takes[g]]
 		if flags.has(n.id):
 			continue
 		if outs[i].is_empty():
-			flags[n.id] = ["out", "no wire out", ""]
+			flags[n.id] = ["out", "no link out", ""]
 		elif busy(n) < FLAT_OUT:
 			if not wants[i]:
 				flags[n.id] = ["out", "output full", ""]
 			elif not tight[i].is_empty():
-				flags[n.id] = ["in", "more " + ITEMS[tight[i][0]][0], tight[i][0]]
+				flags[n.id] = ["in", "ore" if is_forge(n.kind) and ORES.has(tight[i][0]) else ITEMS[tight[i][0]][0], tight[i][0], gets(n, tight[i][0]), needs(n, tight[i][0])]
 
 
 func busy(n: Dictionary) -> float:
 	return clampf(run.get(n.id, 0.0) / maxf(full.get(n.id, 1.0), 1e-9), 0.0, 1.0)
 
 
-## What a card is up to, in words.
+## Goods a second a card takes at full speed, and what it takes now.
+func needs(n: Dictionary, good: String) -> float:
+	return full.get(n.id, 0.0) * CARDS[n.kind]["in"][good]
+
+
+func gets(n: Dictionary, good: String) -> float:
+	var sum := 0.0
+	for l in links:
+		if l.b == n.id and _good(l) == good:
+			sum += carry.get(l.id, 0.0)
+	return sum
+
+
+func has_input(n: Dictionary, good: String) -> bool:
+	return links.any(func(l): return l.b == n.id and _good(l) == good)
+
+
+## The card a shortage comes from: follows it back to one that is already doing all it can.
+func culprit(n: Dictionary) -> Dictionary:
+	var c := n
+	while flags.has(c.id) and flags[c.id][0] == "in":
+		var from := links.filter(func(l): return l.b == c.id and _good(l) == flags[c.id][2])
+		if from.is_empty():
+			break
+		c = _by_id[from[0].a]
+	return c
+
+
+## What a card is up to, in plain words.
 func state(n: Dictionary) -> String:
 	if dirty:
 		solve()
-	var into := links.filter(func(l): return l.b == n.id)
+	var f: Array = flags.get(n.id, [])
+	var pct := clampi(roundi(busy(n) * 100), 0, 99)
 	if is_shop(n.kind):
-		return "Wire any goods to it." if into.is_empty() else "Full. Upgrade it to sell more." if busy(n) > 0.98 else "Has room to sell more goods."
-	for g in CARDS[n.kind]["in"]:
-		if not into.any(func(l): return _good(l) == g):
-			return "Needs a wire bringing %s." % ITEMS[g][0]
+		if not f.is_empty():
+			return "Nothing to sell yet. Link a card to it." if f[0] == "in" else "Selling as much as it can. Upgrade it to sell more."
+		return "It could sell more. Link more goods to it."
+	if not f.is_empty() and f[0] == "in" and not has_input(n, f[2]):
+		return "Stopped. Link a card that makes %s." % ("ore" if is_forge(n.kind) and ORES.has(f[2]) else ITEMS[f[2]][0])
 	if not links.any(func(l): return l.a == n.id):
-		return "Wire it to a card that takes %s." % ITEMS[CARDS[n.kind].out][0]
+		return "Stopped. Its %s have nowhere to go: link it to a card that uses them, or a shop." % ITEMS[CARDS[n.kind].out][0] if ITEMS[CARDS[n.kind].out][0].ends_with("s") else "Stopped. Its %s has nowhere to go: link it to a card that uses it, or a shop." % ITEMS[CARDS[n.kind].out][0]
 	if busy(n) >= FLAT_OUT:
-		return "Running flat out. Upgrade it to make more."
-	if not flags.has(n.id):
-		return "Running well."
-	if flags[n.id][0] == "in":
-		return "Short of input: it could use more %s." % ITEMS[flags[n.id][2]][0]
-	return "Output full: the cards after it can't take more."
+		return "Working at full speed. Upgrade it to make more."
+	if f.is_empty():
+		return "Working at %d%% speed." % pct
+	if f[0] == "in":
+		var c := culprit(n)
+		var what: String = CARDS[c.kind].name
+		return "Working at %d%% speed. To fix it, " % pct + ("see what the %s is missing." % what if flags.has(c.id) else "upgrade the %s or add another." % what)
+	return "Working at %d%% speed. What it's linked to doesn't need more right now." % pct
 
 
 # ---------------- time ----------------
@@ -643,8 +727,8 @@ func tidy() -> void:
 # ---------------- saves ----------------
 
 func to_dict() -> Dictionary:
-	var ns := nodes.map(func(n): return {"id": n.id, "kind": n.kind, "x": n.pos.x, "y": n.pos.y, "tier": n.tier, "made": n.made, "left": n.left})
-	return {"v": 7, "nodes": ns, "links": links.duplicate(true), "xp": xp.duplicate(), "relics": relics.keys(),
+	var ns := nodes.map(func(n): return {"id": n.id, "kind": n.kind, "x": n.pos.x, "y": n.pos.y, "tier": n.tier, "made": n.made, "left": n.left, "paid": n.paid})
+	return {"v": 8, "nodes": ns, "links": links.duplicate(true), "xp": xp.duplicate(), "relics": relics.keys(),
 		"credits": credits, "played": played, "guide": guide, "next_id": _next}
 
 
@@ -666,6 +750,7 @@ func from_dict(d: Dictionary) -> void:
 	for r in d.get("relics", []):
 		if RELICS.has(r):
 			relics[r] = true
+	var seen := {}
 	for n in d.get("nodes", []):
 		var kind: String = n.kind
 		var tier := int(n.get("tier", 1))
@@ -681,6 +766,11 @@ func from_dict(d: Dictionary) -> void:
 		if not CARDS.has(kind):
 			continue
 		var m := {"id": int(n.id), "kind": kind, "pos": Vector2(n.x, n.y), "tier": clampi(tier, 1, MAX_SIZE), "made": float(n.get("made", 0.0)), "left": float(n.get("left", 0.0))}
+		var paid := copy_cost(kind, seen.get(kind, 0))   # older saves don't say what a card has cost
+		seen[kind] = seen.get(kind, 0) + 1
+		for t in range(1, m.tier + (1 if m.left > 0.0 else 0)):
+			paid += up_price(kind, t)
+		m.paid = float(n.get("paid", paid))
 		nodes.append(m)
 		_by_id[m.id] = m
 		_next = maxi(_next, m.id + 1)

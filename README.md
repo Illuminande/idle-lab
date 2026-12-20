@@ -1,6 +1,6 @@
 # Idle Lab
 
-A slow, offline incremental for Android. Drag medieval crafts onto a board as cards, wire them together, and let them run. Six skills, 77 cards, 32 relics, and about a year to max it all. Made with Godot 4.7.
+A slow, offline incremental for Android. Drag medieval crafts onto a board as cards, wire them together, and let them run. Six skills, 73 cards, 32 relics, and about a year to max it all. Made with Godot 4.7.
 
 Install through [Obtainium](https://github.com/ImranR98/Obtainium) with this repo's address, or download `IdleLab.apk` from Releases.
 

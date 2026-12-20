@@ -18,7 +18,7 @@ const BAR_H := 92.0
 const NAV_H := 84.0
 const TRAY_H := 276.0
 const TRAY_CARDS := 100.0     # how far down the tray its cards start
-const PANEL_H := 330.0
+const PANEL_H := 400.0
 const SELL_W := 132.0
 const HIT := 46.0            # how close a finger has to come to a port
 const TAP := 18.0            # a press that moves less than this is a tap
@@ -126,6 +126,7 @@ func out_port(n: Dictionary) -> Vector2:
 	return n.pos + Vector2(CARD.x * 0.5, CARD.y)
 
 
+## Where the dot for a good that has no link yet sits. Links themselves come in from any side.
 func in_port(n: Dictionary, good: String) -> Vector2:
 	var goods: Array = CARDS[n.kind]["in"].keys()
 	var x := 0.0 if goods.size() < 2 else (goods.find(good) - (goods.size() - 1) * 0.5) * 48.0
@@ -147,7 +148,7 @@ func card_at(w: Vector2):
 func port_at(p: Vector2) -> Dictionary:
 	var w := world(p)
 	var on = card_at(w)
-	if on and Rect2(on.pos, CARD).grow_individual(0, -CARD.y * 0.2, 0, -CARD.y * 0.2).has_point(w):
+	if on and Rect2(on.pos, CARD).grow_individual(-CARD.x * 0.2, -CARD.y * 0.2, -CARD.x * 0.2, -CARD.y * 0.2).has_point(w):
 		return {}
 	var best := {}
 	var near := minf(HIT, 70.0 * zoom)
@@ -159,7 +160,9 @@ func port_at(p: Vector2) -> Dictionary:
 				best = {"n": n, "out": true}
 	for l in lab.links:
 		var n: Dictionary = lab.node_by_id(l.b)
-		var d := screen(in_port(n, good_of(l))).distance_to(p)
+		if not paths.has(l.id):
+			continue
+		var d := screen(paths[l.id][-1]).distance_to(p)
 		if d < near:
 			near = d
 			best = {"n": n, "wire": l}
@@ -202,62 +205,119 @@ func free_spot(near: Vector2, skip = null) -> Vector2:
 
 # ---------------- wires ----------------
 
-## Wires run straight with square corners, and round other cards where they can.
+## Links run straight with square corners, go in at whichever side is handiest, and keep
+## off other cards and other links where they can.
 func lay_wires() -> void:
-	var key := hash([lab.nodes.map(func(n): return [n.id, n.pos]), lab.links.map(func(l): return l.id)])
+	var dragging: bool = mode == "card" and moved
+	var key := hash([lab.nodes.map(func(n): return [n.id, n.pos]), lab.links.map(func(l): return l.id), dragging])
 	if key == paths_key:
 		return
 	paths_key = key
-	paths.clear()
-	for l in lab.links:
-		var good := good_of(l)
-		paths[l.id] = route(out_port(lab.node_by_id(l.a)), in_port(lab.node_by_id(l.b), good), ITEMS.keys().find(good))
+	# a card in the hand only takes its own links along: the rest settle when it lands
+	var todo: Array = lab.links.filter(func(l): return not dragging or not paths.has(l.id) or l.a == held.id or l.b == held.id)
+	var old := paths
+	paths = {}
+	if dragging:
+		for l in lab.links:
+			if not todo.has(l):
+				paths[l.id] = old[l.id]
+	for l in todo:
+		var to: Dictionary = lab.node_by_id(l.b)
+		var mates: Array = lab.links.filter(func(m): return m.b == l.b)
+		mates.sort_custom(func(x, y): return lab.node_by_id(x.a).pos.x < lab.node_by_id(y.a).pos.x)
+		paths[l.id] = route(out_port(lab.node_by_id(l.a)), to.pos, (mates.find(l) + 1.0) / (mates.size() + 1.0), ITEMS.keys().find(good_of(l)), l.a)
 
 
-func route(a: Vector2, b: Vector2, lane: int) -> PackedVector2Array:
+## From the dot `a` into the card standing at `b`. `t` is how far along a side it goes in,
+## so links into one card don't land on the same spot.
+func route(a: Vector2, b: Vector2, t: float, lane: int, from := -1) -> PackedVector2Array:
 	var off := ((lane * 3) % 7 - 3) * 6.0   # keeps goods that share a gap apart
-	var y1 := a.y + 46.0 + off
-	var y2 := b.y - 46.0 + off
+	var end := Vector2(b.x + CARD.x * t, b.y)
+	var y1 := a.y + 41.0 + off
+	var y2 := end.y - 41.0 + off
+	var gap := end.y - a.y
 	var ways := []
-	if b.y - a.y > 40.0:
-		if b.y - a.y < 110.0:   # cards in neighbouring rows share one gap
-			y1 = (a.y + b.y) * 0.5 + off * clampf((b.y - a.y - 40.0) / 30.0, 0.0, 1.0)
+	if gap > 40.0:
+		if gap < 110.0:   # cards in neighbouring rows share one gap
+			y1 = (a.y + end.y) * 0.5 + off * clampf((gap - 40.0) / 30.0, 0.0, 1.0)
 			y2 = y1
-		ways = [[a, Vector2(a.x, y1), Vector2(b.x, y1), b], [a, Vector2(a.x, y2), Vector2(b.x, y2), b]]
-	for i in 12:
-		for s in [-1, 1]:
-			var x: float = (a.x if i % 2 == 0 else b.x) + s * (90.0 + 45.0 * floorf(i / 2.0)) + off
-			ways.append([a, Vector2(a.x, y1), Vector2(x, y1), Vector2(x, y2), Vector2(b.x, y2), b])
-	var best := PackedVector2Array()
-	var least := INF
+		ways = [[a, Vector2(a.x, y1), Vector2(end.x, y1), end], [a, Vector2(a.x, y2), Vector2(end.x, y2), end]]
+		if absf(a.x - end.x) < 10.0 or (a.x > b.x + 14.0 and a.x < b.x + CARD.x - 14.0):
+			ways.append([a, Vector2(a.x, b.y)])
+	var side_y := b.y + 34.0 + (CARD.y - 74.0) * t
+	for s in [-1.0, 1.0]:
+		var edge := Vector2(b.x if s < 0 else b.x + CARD.x, side_y)
+		var x: float = edge.x + s * (19.0 + off * 0.3)
+		if (a.x - edge.x) * s > 22.0 and side_y > a.y + 10.0:
+			ways.append([a, Vector2(a.x, side_y), edge])
+		ways.append([a, Vector2(a.x, y1), Vector2(x, y1), Vector2(x, side_y), edge])
+		ways.append([a, Vector2(a.x, y1), Vector2(x, y1), Vector2(x, y2), Vector2(end.x, y2), end])
+	var under := Vector2(end.x, b.y + CARD.y)
+	var y3 := maxf(a.y, under.y) + 41.0 + off
+	ways.append([a, Vector2(a.x, y3), Vector2(under.x, y3), under])
+	var best := [INF, PackedVector2Array()]
 	for w in ways:
-		var bad := 0.0
-		for i in range(1, w.size()):
-			bad += w[i - 1].distance_to(w[i]) * 0.001 + 0.05
-			var seg := Rect2(w[i - 1], Vector2.ZERO).expand(w[i]).grow(3)
-			for n in lab.nodes:
-				if seg.intersects(Rect2(n.pos, CARD).grow(-6)):
-					bad += 10.0
-		if bad < least:
-			least = bad
-			best = PackedVector2Array(w)
-	return best
+		_weigh(w, best, from)
+	if best[0] >= 10.0:   # something stands in the way: go round
+		for i in 12:
+			for s in [-1, 1]:
+				var x: float = (a.x if i % 2 == 0 else end.x) + s * (90.0 + 45.0 * floorf(i / 2.0)) + off
+				_weigh([a, Vector2(a.x, y1), Vector2(x, y1), Vector2(x, y2), Vector2(end.x, y2), end], best, from)
+				_weigh([a, Vector2(a.x, y1), Vector2(x, y1), Vector2(x, y3), Vector2(under.x, y3), under], best, from)
+	return best[1]
 
 
-static func along(pts: PackedVector2Array, d: float) -> Vector2:
+## Keeps the path in `best` if it beats it: short, few corners, clear of cards and links.
+func _weigh(w: Array, best: Array, from: int) -> void:
+	var bad := 0.0
+	for i in range(1, w.size()):
+		bad += w[i - 1].distance_to(w[i]) * 0.001 + 0.05
+	if bad >= best[0]:
+		return
+	for i in range(1, w.size()):
+		var seg := Rect2(w[i - 1], Vector2.ZERO).expand(w[i]).grow(3)
+		for n in lab.nodes:
+			if seg.intersects(Rect2(n.pos, CARD).grow(-6)):
+				bad += 10.0
+		if bad >= best[0]:
+			return
+		for l in lab.links:
+			if l.a == from or not paths.has(l.id):   # links out of one dot may share a lane
+				continue
+			var p: PackedVector2Array = paths[l.id]
+			for j in range(1, p.size()):
+				var both := seg.intersection(Rect2(p[j - 1], Vector2.ZERO).expand(p[j]).grow(3))
+				if maxf(both.size.x, both.size.y) > 16.0:
+					bad += 0.25
+	if bad < best[0]:
+		best[0] = bad
+		best[1] = PackedVector2Array(w)
+
+
+## An arrowhead with its tip at `at`, pointing along `way`.
+func arrow(at: Vector2, way: Vector2, size: float, col: Color) -> void:
+	if way == Vector2.ZERO:
+		return
+	var d := way.normalized()
+	var side := d.orthogonal() * size * 0.62
+	draw_colored_polygon(PackedVector2Array([at, at - d * size + side, at - d * size * 0.7, at - d * size - side]), col)
+
+
+## The point this far along a path, and which way it runs there.
+static func along(pts: PackedVector2Array, d: float) -> Array:
 	for i in range(1, pts.size()):
 		var s := pts[i - 1].distance_to(pts[i])
 		if d <= s:
-			return pts[i - 1].move_toward(pts[i], d)
+			return [pts[i - 1].move_toward(pts[i], d), pts[i] - pts[i - 1]]
 		d -= s
-	return pts[-1]
+	return [pts[-1], pts[-1] - pts[-2]]
 
 
 # ---------------- the tray ----------------
 
 ## The cards of the skill the tray is showing, in the order they open.
 func tray_kinds() -> Array:
-	return CARDS.keys().filter(func(k): return CARDS[k].skill == tray_skill)
+	return CARDS.keys().filter(func(k): return CARDS[k].skill == tray_skill and Lab.sold_as(k) == k)
 
 
 func tray_max() -> float:

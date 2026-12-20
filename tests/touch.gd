@@ -95,8 +95,8 @@ func run() -> void:
 	await shot("1_start")
 	await drag(m.screen(m.out_port(mine)), mid(shop))
 	check(lab.links.size() == 1, "ore can go to the market")
-	await drag(m.screen(m.in_port(shop, "")), Vector2(600, 900))
-	check(lab.links.is_empty(), "pulling a wire's end off removes it")
+	await drag(m.screen(m.paths[lab.links[0].id][-1]), Vector2(600, 900))
+	check(lab.links.is_empty(), "pulling a link's arrow off removes it")
 	await drag(m.screen(m.out_port(mine)), mid(smelt), "2_wiring")
 	check(m.wired("copper_mine", "smelter") and lab.guide == 1, "step 1: mine to smelter")
 	await drag(m.screen(m.out_port(smelt)), mid(mine))
@@ -170,6 +170,20 @@ func run() -> void:
 			for n in m.lab.nodes:
 				if Rect2(p[i - 1], Vector2.ZERO).expand(p[i]).grow(1).intersects(Rect2(n.pos, m.CARD).grow(-8)):
 					clash += 1
+	var sides := {}
+	for ln in m.lab.links:
+		var e: Vector2 = m.paths[ln.id][-1] - m.lab.node_by_id(ln.b).pos
+		sides["top" if e.y < 1 else "bottom" if e.y > m.CARD.y - 1 else "side"] = true
+	check(sides.size() > 1, "links go in from more than one side: %s" % [sides.keys()])
+	var smoke = m.first("smithy")
+	m.chosen = smoke.id
+	await shot("7b_panel")
+	m.chosen = null
+	var began := Time.get_ticks_usec()
+	for i in 5:
+		m.paths_key = 0
+		m.lay_wires()
+	print("INFO laying every link: %.1f ms" % ((Time.get_ticks_usec() - began) / 5000.0))
 	check(clash == 0, "no wire runs behind a card on the tidy board: %d" % clash)
 	for p in ["skills", "relics", "menu"]:
 		await press("tab", p)

@@ -59,7 +59,7 @@ func next_in(lab) -> float:
 		if lab.busy(x) > 0.95:
 			least = minf(least, maxf(x.left, maxf(0.0, lab.up_cost(x) - lab.credits) / maxf(lab.rate, 0.01)))
 	for k in Lab.CARDS:
-		if lab.open(k) and lab.count(k) == 0:
+		if lab.open(k) and lab.nodes.all(func(x): return x.kind != k):
 			least = minf(least, maxf(0.0, lab.cost(k) - lab.credits) / maxf(lab.rate, 0.01))
 	return least
 
@@ -75,7 +75,7 @@ func wire(lab) -> void:
 	for n in lab.nodes:
 		if Lab.is_shop(n.kind):
 			continue
-		var users: Array = lab.nodes.filter(func(m): return not Lab.is_shop(m.kind) and lab.cant_link(n, m) == "")
+		var users: Array = lab.nodes.filter(func(m): return Lab.CARDS[m.kind]["in"].has(Lab.CARDS[n.kind].out))   # each Forge stays on its ore
 		for m in users if not users.is_empty() else shops:
 			lab.link(n, m)
 		# finished goods that others use as well are still worth selling
@@ -86,7 +86,7 @@ func wire(lab) -> void:
 
 func play(lab) -> void:
 	for k in Lab.CARDS:
-		if lab.open(k) and lab.count(k) == 0 and lab.buy(k, Vector2.ZERO) != null:
+		if lab.open(k) and lab.nodes.all(func(x): return x.kind != k) and lab.buy(k, Vector2.ZERO) != null:
 			wire(lab)
 			taps += 1
 	for i in 60:

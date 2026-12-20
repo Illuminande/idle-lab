@@ -20,7 +20,7 @@ func _init() -> void:
 	var s: Dictionary = lab.nodes[1]
 	var k: Dictionary = lab.nodes[2]
 	lab.solve()
-	check(lab.rate == 0.0 and lab.state(m).begins_with("Wire it"), "nothing runs unwired")
+	check(lab.rate == 0.0 and lab.state(m).contains("nowhere to go"), "nothing runs unwired")
 	check(lab.cant_link(m, s) == "" and lab.cant_link(s, m) != "" and lab.cant_link(k, s) != "" and lab.cant_link(m, m) != "", "only wires that make sense")
 	lab.link(m, s)
 	check(lab.cant_link(m, s) != "", "no double wires")
@@ -47,8 +47,8 @@ func _init() -> void:
 	print("INFO tools ", b.run[smith.id], " iron ", b.run[smelt.id], " kiln ", b.run[kiln.id], " wood ", b.run[wood.id], " | ", b.state(smith), " | ", b.state(iron))
 	check(b.run[smith.id] > 0.16 and b.run[smith.id] < 0.168, "shared logs split to suit the smithy")
 	check(near(b.run[smelt.id], b.run[smith.id]) and near(b.run[iron.id], b.run[smith.id]), "nobody makes more than is taken")
-	check(b.state(wood).begins_with("Running flat out") and b.state(iron).contains("can't take"), "says what is holding it back")
-	check(not b.flags.has(wood.id) and b.flags[iron.id][0] == "out" and b.flags[smelt.id][1] == "more charcoal" and b.flags[kiln.id][1] == "more logs", "labels follow the shortage back to the forest: %s" % [b.flags])
+	check(b.state(wood).contains("full speed") and b.state(iron).contains("doesn't need more") and b.state(smith).contains("upgrade the Forest"), "says what is holding it back")
+	check(not b.flags.has(wood.id) and b.flags[iron.id][0] == "out" and b.flags[smelt.id][2] == "charcoal" and b.flags[kiln.id][2] == "logs", "labels follow the shortage back to the forest: %s" % [b.flags])
 	check(b.flags[smith.id][0] == "in", "a starved card says so: %s" % [b.flags[smith.id]])
 	wood.tier = 2
 	b.solve()
@@ -92,10 +92,50 @@ func _init() -> void:
 	f2.link(farm, mill)
 	f2.link(mill, sh)
 	f2.solve()
-	check(f2.flags[mill.id][1] == "more wheat" and not f2.flags.has(farm.id), "one farm is not enough for a mill")
+	check(f2.flags[mill.id][2] == "wheat" and near(f2.flags[mill.id][3] * 2, f2.flags[mill.id][4]) and not f2.flags.has(farm.id), "one farm is not enough for a mill")
 	f2.link(f2.add("farm", Vector2.ZERO), mill)
 	f2.solve()
 	check(not f2.flags.has(mill.id) and near(f2.run[mill.id], 1.0), "two farms keep it busy")
+	# the smokehouse from the screenshot: two ponds on one input both count
+	var sm := Lab.new()
+	var bits := {}
+	for x in [["forest", 9], ["kiln", 8], ["smokehouse", 6], ["market", 9]]:
+		bits[x[0]] = sm.add(x[0], Vector2.ZERO)
+		bits[x[0]].tier = x[1]
+	for x in [["forest", "kiln"], ["kiln", "smokehouse"], ["smokehouse", "market"]]:
+		sm.link(bits[x[0]], bits[x[1]])
+	var ponds := []
+	for i in 2:
+		ponds.append(sm.add("pond", Vector2.ZERO))
+		ponds[i].tier = 3
+		sm.link(ponds[i], bits.smokehouse)
+	sm.solve()
+	var fl: Array = sm.flags[bits.smokehouse.id]
+	check(fl[2] == "fish" and near(fl[3], sm.run[ponds[0].id] + sm.run[ponds[1].id]) and near(fl[3], sm.full[ponds[0].id] * 2) and fl[4] > fl[3], "two ponds add up: gets %.0f of %.0f" % [fl[3] * 60, fl[4] * 60])
+	# one Forge for every ore
+	var fo := Lab.new()
+	fo.credits = 1.0e6
+	fo.xp.forging = Lab.xp_for(12)
+	fo._relevel("forging")
+	var forge = fo.buy("smelter", Vector2.ZERO)
+	check(fo.cost("smelter") == 80.0 and fo.cost("iron_smelter") == 80.0, "every Forge is the same card to buy")
+	var cu: Dictionary = fo.add("copper_mine", Vector2.ZERO)
+	var fe: Dictionary = fo.add("iron_mine", Vector2.ZERO)
+	var ag: Dictionary = fo.add("silver_mine", Vector2.ZERO)
+	var co: Dictionary = fo.add("kiln", Vector2.ZERO)
+	var ma: Dictionary = fo.add("market", Vector2.ZERO)
+	check(fo.cant_link(co, forge).contains("ore"), "charcoal waits for an ore")
+	fo.link(cu, forge)
+	fo.link(forge, ma)
+	check(fo.cant_link(fe, forge).contains("another Forge"), "one ore at a time")
+	fo.unlink(fo.links[0].id)
+	check(fo.cant_link(ag, forge).contains("level 38"), "silver has to be learnt first")
+	var spent: float = forge.paid
+	check(fo.link(fe, forge) != null and forge.kind == "iron_smelter" and fo.links.size() == 2 and fo.worth(forge) == spent, "linking iron makes it smelt iron, for the same resale price")
+	check(fo.link(co, forge) != null, "and then it takes charcoal")
+	fo.unlink(fo.links.filter(func(l): return l.a == fe.id)[0].id)
+	fo.link(cu, forge)
+	check(forge.kind == "smelter" and not fo.links.any(func(l): return l.a == co.id), "back to copper, and the charcoal link comes off")
 	# money
 	lab.credits = 1000.0
 	var early = lab.buy("iron_mine", Vector2.ZERO)
@@ -138,7 +178,7 @@ func _init() -> void:
 	bare.xp.erase("fishing")
 	var before := Lab.new()
 	before.from_dict(bare)
-	check(before.level("fishing") == 1 and before.open("pond") and before.nodes.size() == b.nodes.size(), "a 2.0 save gets Fishing at level 1")
+	check(before.nodes.all(func(x): return x.paid > 0.0) and before.level("fishing") == 1 and before.open("pond") and before.nodes.size() == b.nodes.size(), "a 2.0 save gets Fishing at level 1")
 	check(Lab.copy_cost("forest", 3) == 240.0 and Lab.copy_cost("forest", 4) == 960.0, "the first copies are cheap")
 	var got := r.away(7200.0)
 	check(got.credits > 0.0 and near(got.credits, r.credits - 55.0), "time away pays")
