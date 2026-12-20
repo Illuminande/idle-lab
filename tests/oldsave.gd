@@ -1,5 +1,5 @@
 extends SceneTree
-## Saves written by 1.0.0 and 1.5.0 load, and nothing earned is lost.
+## Saves written by 1.0.0, 1.5.0 and 2.3.2 load, and nothing earned is lost.
 const Lab = preload("res://scripts/lab.gd")
 var fails := 0
 
@@ -10,7 +10,7 @@ func check(ok: bool, what: String) -> void:
 
 
 func _init() -> void:
-	for file in ["save_v1", "save_v4"]:
+	for file in ["save_v1", "save_v4", "save_v9"]:
 		var d: Dictionary = JSON.parse_string(FileAccess.get_file_as_string("res://tests/%s.json" % file))
 		var lab := Lab.new()
 		lab.from_dict(d)
@@ -20,7 +20,7 @@ func _init() -> void:
 		check(d.relics.all(func(r): return lab.relics.has(r)), file + ": relics kept")
 		check(lab.rate > 0.0 and lab.nodes.size() >= 3, file + ": %d of %d cards, %d of %d wires, %.1f coins a second" % [lab.nodes.size(), d.nodes.size(), lab.links.size(), d.links.size(), lab.rate])
 		var again := Lab.new()
-		again.from_dict(JSON.parse_string(JSON.stringify(lab.to_dict())))
+		again.from_dict(JSON.parse_string(JSON.stringify(lab.to_dict(), "", true, true)))
 		again.solve()
 		check(again.credits == lab.credits and is_equal_approx(again.rate, lab.rate), file + ": and saves the new way")
 	# boards from before cards grew taller: packed as tight as they could be
