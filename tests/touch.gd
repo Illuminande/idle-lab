@@ -1,0 +1,184 @@
+extends SceneTree
+## Drives the game with made-up touches and saves pictures. Run through tools/test.sh.
+const Save = preload("res://scripts/save.gd")
+const Trial = preload("res://scripts/trial.gd")
+const DIR := "user://uitest/"  # never the real save
+var m
+var fails := 0
+var out := ""
+
+
+func _initialize() -> void:
+	DirAccess.make_dir_recursive_absolute(DIR)
+	Save.erase(DIR + "lab.json")
+	out = OS.get_cmdline_user_args()[0]
+	m = load("res://main.tscn").instantiate()
+	m.save_dir = DIR
+	root.add_child(m)
+	run.call_deferred()
+
+
+func check(ok: bool, what: String) -> void:
+	print(("PASS " if ok else "FAIL ") + what)
+	fails += 0 if ok else 1
+
+
+func touch(p: Vector2, down: bool, i := 0) -> void:
+	var e := InputEventScreenTouch.new()
+	e.index = i
+	e.position = p
+	e.pressed = down
+	m._input(e)
+
+
+func slide(p: Vector2, i := 0) -> void:
+	var e := InputEventScreenDrag.new()
+	e.index = i
+	e.position = p
+	m._input(e)
+
+
+func tap(p: Vector2) -> void:
+	touch(p, true)
+	touch(p, false)
+	await wait()
+
+
+func drag(a: Vector2, b: Vector2, pic := "") -> void:
+	touch(a, true)
+	for i in range(1, 9):
+		slide(a.lerp(b, i / 8.0))
+		await process_frame
+	if pic != "":
+		await shot(pic)
+	touch(b, false)
+	await wait()
+
+
+func wait() -> void:
+	for i in 3:
+		await process_frame
+
+
+func shot(title: String) -> void:
+	await wait()
+	await RenderingServer.frame_post_draw
+	root.get_viewport().get_texture().get_image().save_png("%s/%s.png" % [out, title])
+
+
+func press(what: String, arg = null) -> void:
+	await wait()
+	for h in m.hits:
+		if h.act == what and h.arg == arg:
+			await tap(h.rect.get_center())
+			return
+	check(false, "there is a button for %s %s" % [what, arg])
+
+
+func tray(kind: String) -> Vector2:
+	var i: int = m.tray_kinds().find(kind)
+	m.tray_x = clampf(i * 162.0 - 150.0, 0.0, m.tray_max())
+	return Vector2(91 + i * 162.0 - m.tray_x, m.low() + 120)
+
+
+func mid(n) -> Vector2:
+	return m.screen(n.pos + m.CARD * 0.5)
+
+
+func run() -> void:
+	await wait()
+	var lab = m.lab
+	var mine = m.first("copper_mine")
+	var smelt = m.first("smelter")
+	var shop = m.first("market")
+	await shot("1_start")
+	await drag(m.screen(m.out_port(mine)), mid(shop))
+	check(lab.links.size() == 1, "ore can go to the market")
+	await drag(m.screen(m.in_port(shop, "")), Vector2(600, 900))
+	check(lab.links.is_empty(), "pulling a wire's end off removes it")
+	await drag(m.screen(m.out_port(mine)), mid(smelt), "2_wiring")
+	check(m.wired("copper_mine", "smelter") and lab.guide == 1, "step 1: mine to smelter")
+	await drag(m.screen(m.out_port(smelt)), mid(mine))
+	check(lab.links.size() == 1 and m.toast.contains("doesn't use"), "a wire that makes no sense is refused")
+	await drag(m.screen(m.out_port(smelt)), mid(shop))
+	check(lab.guide == 2, "step 2: smelter to market")
+	lab.advance(20.0)
+	check(lab.credits > 50.0, "coins come in")
+	await tap(mid(mine))
+	check(m.chosen == mine.id, "a tap opens the card")
+	await shot("3_card")
+	await press("up")
+	check(mine.tier == 2 and lab.guide == 3, "step 3: upgrade")
+	await press("close")
+	lab.credits = 500.0
+	await shot("4_tray")
+	await drag(tray("forest"), Vector2(560, 500), "5_new")
+	var forest = m.first("forest")
+	check(forest != null and lab.credits < 475.0 and lab.guide == -1, "step 4: a card comes up from the tray")
+	var was: Vector2 = forest.pos
+	await drag(mid(forest), mid(forest) + Vector2(0, 250))
+	check(forest.pos != was and fposmod(forest.pos.x, 30.0) == 0.0, "cards move and keep to the grid")
+	await drag(mid(forest), mid(smelt))
+	check(not Rect2(forest.pos, m.CARD).intersects(Rect2(smelt.pos, m.CARD)), "cards never lie on top of each other")
+	await tap(tray("mill"))
+	check(m.tray_tip == "mill", "tapping the tray explains the card")
+	await drag(tray("iron_mine"), Vector2(360, 500))
+	check(m.first("iron_mine") == null and m.toast.contains("level 10"), "a locked card stays put")
+	m.tray_x = 0.0
+	await drag(Vector2(500, m.low() + 120), Vector2(200, m.low() + 125))
+	check(m.tray_x > 200.0, "the tray scrolls")
+	var had: float = lab.credits
+	await drag(mid(forest), m.sell_box().get_center(), "6_selling")
+	check(m.first("forest") == null and lab.credits >= had + 30.0, "dropping a card on Sell sells it")
+	lab.buy("forest", Vector2(360, 0))
+	await tap(mid(m.first("forest")))
+	await press("sell")
+	check(m.first("forest") != null, "one press of the sell button doesn't sell")
+	await press("sell")
+	check(m.first("forest") == null, "the second does")
+	var l: Dictionary = lab.links[0]
+	var pts: PackedVector2Array = m.paths[l.id]
+	await tap(m.screen((pts[1] + pts[2]) * 0.5))
+	check(m.picked == l.id, "a tap picks a wire")
+	await press("cut")
+	check(lab.links.size() == 1, "and its button removes it")
+	lab.link(mine, smelt)
+	var z: float = m.zoom
+	touch(Vector2(100, 300), true)
+	touch(Vector2(200, 300), true, 1)
+	slide(Vector2(140, 300), 1)
+	touch(Vector2(140, 300), false, 1)
+	touch(Vector2(100, 300), false)
+	check(m.zoom < z and m.mode == "", "pinching zooms")
+	await press("fit")
+	m.save_game()
+	m.lab = Trial.board()
+	m.testing = true
+	m.fit()
+	m.toast_t = 0.0
+	await shot("7_big")
+	var clash := 0
+	for id in m.paths:
+		var p: PackedVector2Array = m.paths[id]
+		for i in range(1, p.size()):
+			for n in m.lab.nodes:
+				if Rect2(p[i - 1], Vector2.ZERO).expand(p[i]).grow(1).intersects(Rect2(n.pos, m.CARD).grow(-8)):
+					clash += 1
+	check(clash == 0, "no wire runs behind a card on the tidy board: %d" % clash)
+	for p in ["skills", "relics", "menu"]:
+		await press("tab", p)
+		await shot("8_" + p)
+	await press("mine")
+	check(m.lab.links.size() == 2 and not m.testing, "back on my own board")
+	var old: Dictionary = JSON.parse_string(FileAccess.get_file_as_string("res://tests/save_v1.json"))
+	var f := FileAccess.open(DIR + "lab.json", FileAccess.WRITE)
+	f.store_string(JSON.stringify({"saved_at": Time.get_unix_time_from_system() - 7200.0, "lab": old}))
+	f.close()
+	m.load_game()
+	m.toast_t = 0.0
+	await shot("9_oldsave")
+	check(not m.notice.is_empty(), "an old save gets the news")
+	await press("ok")
+	check(m.notice.is_empty() and m.lab.level("mining") > 20, "and keeps its levels")
+	print("DONE fails=", fails)
+	quit(fails)
