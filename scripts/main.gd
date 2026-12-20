@@ -554,12 +554,10 @@ func _board() -> void:
 		var good: String = CARDS[held.kind].out
 		var to = wire_target(finger) if finger.y < low() else null
 		var col := Color(ITEMS[good][2])
-		var a := out_port(held)
-		var end := world(finger)
-		var pts := PackedVector2Array([a, Vector2(a.x, (a.y + end.y) * 0.5), Vector2(end.x, (a.y + end.y) * 0.5), end])
-		if to and lab.cant_link(held, to) == "":
-			pts = route(a, to.pos, 0.5, ITEMS.keys().find(good), held.id)
-		draw_polyline(curve(pts), col, 5.0, true)
+		var goal := Rect2(to.pos, CARD) if to and lab.cant_link(held, to) == "" else Rect2(world(finger), Vector2.ZERO)
+		var pts := route(Rect2(held.pos, CARD), goal, held.id if goal.size.x > 0.0 else -1)
+		if pts.size() > 1:
+			draw_polyline(curve(pts), col, 5.0, true)
 	if mode == "new" and finger.y < low():
 		ring(Rect2(free_spot(world(finger) - CARD * Vector2(0.5, 0.75)), CARD))
 	draw_set_transform(Vector2.ZERO)

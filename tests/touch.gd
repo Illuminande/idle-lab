@@ -145,7 +145,7 @@ func run() -> void:
 	check(m.first("forest") == null, "the second does")
 	var l: Dictionary = lab.links[0]
 	var pts: PackedVector2Array = m.paths[l.id]
-	await tap(m.screen((pts[1] + pts[2]) * 0.5))
+	await tap(m.screen((pts[-1] + pts[-2]) * 0.5))
 	check(m.picked == l.id, "a tap picks a wire")
 	await press("cut")
 	check(lab.links.size() == 1, "and its button removes it")
@@ -180,6 +180,27 @@ func run() -> void:
 	m.chosen = smoke.id
 	await shot("7b_panel")
 	m.chosen = null
+	seed(4)   # a board laid out by hand: every card nudged somewhere else
+	var neat := {}
+	for n in m.lab.nodes:
+		neat[n.id] = n.pos
+		n.pos = m.free_spot(n.pos * Vector2(1.5, 1.0) + Vector2(randf_range(-160, 160), randf_range(-170, 170)), n)
+	m.fit()
+	await shot("7d_messy")
+	m.zoom_to(1.0, Vector2(330, 430), Vector2(360, 600))
+	await shot("7e_messy")
+	m.fit()
+	var bad := 0
+	var bends := 0
+	for id in m.paths:
+		bends += m.paths[id].size() - 2
+		for i in range(1, m.paths[id].size()):
+			for n in m.lab.nodes:
+				if Rect2(m.paths[id][i - 1], Vector2.ZERO).expand(m.paths[id][i]).grow(1).intersects(Rect2(n.pos, m.CARD).grow(-8)):
+					bad += 1
+	check(bad == 0, "nor on a messy one: %d, with %.1f corners a link" % [bad, bends / float(m.paths.size())])
+	for n in m.lab.nodes:
+		n.pos = neat[n.id]
 	m.zoom_to(1.0, Vector2(360, 500), Vector2(360, 600))
 	await shot("7c_close")
 	m.fit()
@@ -191,6 +212,7 @@ func run() -> void:
 	var began := Time.get_ticks_usec()
 	for i in 5:
 		m.paths_key = 0
+		m.laid = {}
 		m.lay_wires()
 	print("INFO laying every link: %.1f ms" % ((Time.get_ticks_usec() - began) / 5000.0))
 	check(clash == 0, "no wire runs behind a card on the tidy board: %d" % clash)

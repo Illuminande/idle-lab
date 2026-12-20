@@ -59,6 +59,8 @@ var tray_tip := ""
 var paths := {}              # wire id -> its corners
 var curves := {}             # wire id -> the same with round corners, for drawing
 var paths_key := 0
+var laid_for = null
+var laid := {}               # card id -> where it stood when the links were last laid
 
 
 func act(_what: String, _arg = null) -> void:
@@ -200,99 +202,211 @@ func free_spot(near: Vector2, skip = null) -> Vector2:
 
 # ---------------- wires ----------------
 
-## Links run straight with square corners, go in at whichever side is handiest, and keep
-## off other cards and other links where they can.
+## Links leave and enter on whichever side is handiest, run straight where cards line up,
+## and otherwise turn as little as they can without running behind a card.
 func lay_wires() -> void:
+	if laid_for != lab:   # another board
+		laid_for = lab
+		laid = {}
+		paths = {}
+		curves = {}
+		paths_key = 0
 	var dragging: bool = mode == "card" and moved
 	var key := hash([lab.nodes.map(func(n): return [n.id, n.pos]), lab.links.map(func(l): return l.id), dragging])
 	if key == paths_key:
 		return
 	paths_key = key
-	# a card in the hand only takes its own links along: the rest settle when it lands
-	var todo: Array = lab.links.filter(func(l): return not dragging or not paths.has(l.id) or l.a == held.id or l.b == held.id)
+	# only links near a card that came, went or moved look for a new way: the rest stay put
+	var spots := []
+	var now := {}
+	for n in lab.nodes:
+		if dragging and n.id == held.id:
+			if laid.has(n.id):
+				now[n.id] = laid[n.id]   # it counts as moved once it lands
+			continue
+		now[n.id] = n.pos
+		if laid.get(n.id) != n.pos:
+			spots.append(Rect2(n.pos, CARD).grow(30))
+			if laid.has(n.id):
+				spots.append(Rect2(laid[n.id], CARD).grow(30))
+	for id in laid:
+		if not now.has(id):
+			spots.append(Rect2(laid[id], CARD).grow(30))
+	laid = now
 	var old := paths
 	paths = {}
-	if dragging:
-		for l in lab.links:
-			if not todo.has(l):
-				paths[l.id] = old[l.id]
+	var todo := []
+	for l in lab.links:
+		var keep: bool = old.has(l.id) and not (dragging and (l.a == held.id or l.b == held.id))
+		if keep:
+			var r := Rect2(old[l.id][0], Vector2.ZERO)
+			for p in old[l.id]:
+				r = r.expand(p)
+			keep = not spots.any(func(s): return s.intersects(r.grow(1)))
+		if keep:
+			paths[l.id] = old[l.id]
+		else:
+			todo.append(l)
+	# the closest pairs go first, so they get the straight lines
+	var far := {}
 	for l in todo:
-		var to: Dictionary = lab.node_by_id(l.b)
-		var mates: Array = lab.links.filter(func(m): return m.b == l.b)
-		mates.sort_custom(func(x, y): return lab.node_by_id(x.a).pos.x < lab.node_by_id(y.a).pos.x)
+		far[l.id] = lab.node_by_id(l.a).pos.distance_squared_to(lab.node_by_id(l.b).pos)
+	todo.sort_custom(func(x, y): return far[x.id] < far[y.id] if far[x.id] != far[y.id] else x.id < y.id)
+	for l in todo:
 		curves.erase(l.id)
-		paths[l.id] = route(out_port(lab.node_by_id(l.a)), to.pos, (mates.find(l) + 1.0) / (mates.size() + 1.0), ITEMS.keys().find(good_of(l)), l.a)
+		paths[l.id] = route(Rect2(lab.node_by_id(l.a).pos, CARD), Rect2(lab.node_by_id(l.b).pos, CARD), l.a)
 
 
-## From the foot of a card at `a` into the card standing at `b`. `t` is how far along a side it goes in,
-## so links into one card don't land on the same spot.
-func route(a: Vector2, b: Vector2, t: float, lane: int, from := -1) -> PackedVector2Array:
-	var off := ((lane * 3) % 7 - 3) * 6.0   # keeps goods that share a gap apart
-	var end := Vector2(b.x + CARD.x * t, b.y)
-	var y1 := a.y + 41.0 + off
-	var y2 := end.y - 41.0 + off
-	var gap := end.y - a.y
-	var ways := []
-	if gap > 40.0:
-		if gap < 110.0:   # cards in neighbouring rows share one gap
-			y1 = (a.y + end.y) * 0.5 + off * clampf((gap - 40.0) / 30.0, 0.0, 1.0)
-			y2 = y1
-		ways = [[a, Vector2(a.x, y1), Vector2(end.x, y1), end], [a, Vector2(a.x, y2), Vector2(end.x, y2), end]]
-		if absf(a.x - end.x) < 10.0 or (a.x > b.x + 14.0 and a.x < b.x + CARD.x - 14.0):
-			ways.append([a, Vector2(a.x, b.y)])
-	var side_y := b.y + 34.0 + (CARD.y - 74.0) * t
-	for s in [-1.0, 1.0]:
-		var edge := Vector2(b.x if s < 0 else b.x + CARD.x, side_y)
-		var x: float = edge.x + s * (19.0 + off * 0.3)
-		if (a.x - edge.x) * s > 22.0 and side_y > a.y + 10.0:
-			ways.append([a, Vector2(a.x, side_y), edge])
-		ways.append([a, Vector2(a.x, y1), Vector2(x, y1), Vector2(x, side_y), edge])
-		ways.append([a, Vector2(a.x, y1), Vector2(x, y1), Vector2(x, y2), Vector2(end.x, y2), end])
-	var under := Vector2(end.x, b.y + CARD.y)
-	var y3 := maxf(a.y, under.y) + 41.0 + off
-	ways.append([a, Vector2(a.x, y3), Vector2(under.x, y3), under])
+## The best way from one card to another. `from` is the id of the card it leaves, or -1 for
+## a link still in the hand, which nothing gets in the way of.
+func route(a: Rect2, b: Rect2, from := -1) -> PackedVector2Array:
 	var best := [INF, PackedVector2Array()]
-	for w in ways:
-		_weigh(w, best, from)
-	if best[0] >= 10.0:   # something stands in the way: go round
-		for i in 12:
-			for s in [-1, 1]:
-				var x: float = (a.x if i % 2 == 0 else end.x) + s * (90.0 + 45.0 * floorf(i / 2.0)) + off
-				_weigh([a, Vector2(a.x, y1), Vector2(x, y1), Vector2(x, y2), Vector2(end.x, y2), end], best, from)
-				_weigh([a, Vector2(a.x, y1), Vector2(x, y1), Vector2(x, y3), Vector2(under.x, y3), under], best, from)
+	var walls := []      # cards that could be in the way
+	var others := []     # links that were here first: [corners, does it leave the same card]
+	if from >= 0:
+		var area := a.merge(b).grow(260)
+		for n in lab.nodes:
+			var r := Rect2(n.pos, CARD)
+			if area.intersects(r):
+				walls.append(r.grow(-3 if r == a or r == b else 8))
+		for l in lab.links:
+			if paths.has(l.id):
+				others.append([paths[l.id], l.a == from])
+	# straight, where the two face each other
+	var lo := maxf(a.position.x, b.position.x) + 16.0
+	var hi := minf(a.end.x, b.end.x) - 16.0
+	var down := b.position.y >= a.end.y
+	if lo <= hi and (down or b.end.y <= a.position.y):
+		for x in [clampf(a.get_center().x, lo, hi), clampf(b.get_center().x, lo, hi), lo, hi]:
+			_weigh([Vector2(x, a.end.y if down else a.position.y), Vector2(x, b.position.y if down else b.end.y)], 0.0 if down else 40.0, best, walls, others)
+	lo = maxf(a.position.y, b.position.y) + 22.0
+	hi = minf(a.end.y, b.end.y) - 22.0
+	var right := b.position.x >= a.end.x
+	if lo <= hi and (right or b.end.x <= a.position.x):
+		for y in [clampf(a.get_center().y, lo, hi), clampf(b.get_center().y, lo, hi), lo, hi]:
+			_weigh([Vector2(a.end.x if right else a.position.x, y), Vector2(b.position.x if right else b.end.x, y)], 0.0, best, walls, others)
+	# one, two or four corners
+	var xs := _lanes(a, b, walls, 0)
+	var ys := _lanes(a, b, walls, 1)
+	for o in others:
+		if o[1]:
+			for i in range(1, o[0].size() - 1):
+				xs.append(o[0][i].x)
+				ys.append(o[0][i].y)
+	for hard in [false, true]:
+		if hard and best[0] < 2000.0:
+			break
+		for s in [Vector2.DOWN, Vector2.RIGHT, Vector2.LEFT, Vector2.UP]:
+			var p := _side(a, s, 0.0)
+			for e in [Vector2.UP, Vector2.LEFT, Vector2.RIGHT, Vector2.DOWN]:
+				var extra := (0.0 if s == Vector2.DOWN else 60.0 if s == Vector2.UP else 20.0) + (70.0 if e == Vector2.DOWN else 0.0)
+				for shift in [0.0, -24.0, 24.0] if b.size.x > 0.0 else [0.0]:
+					_ways(p, s, _side(b, e, shift), e, xs, ys, extra + absf(shift) * 0.4, hard, best, walls, others)
 	return best[1]
 
 
-## Keeps the path in `best` if it beats it: short, few corners, clear of cards and links.
-func _weigh(w: Array, best: Array, from: int) -> void:
-	var bad := 0.0
+static func _side(r: Rect2, way: Vector2, shift: float) -> Vector2:
+	return r.get_center() + way * r.size * 0.5 + Vector2(absf(way.y), absf(way.x)) * shift
+
+
+## Where a link could run between cards: halfway, just outside either card, and past
+## whatever stands around them.
+static func _lanes(a: Rect2, b: Rect2, walls: Array, axis: int) -> Array:
+	var out := [(a.end[axis] + b.position[axis]) * 0.5, (b.end[axis] + a.position[axis]) * 0.5]
+	for r in [a, b]:
+		out.append_array([r.position[axis] - 20.0, r.end[axis] + 20.0])
+	for r in walls:
+		out.append_array([r.position[axis] - 8.0, r.end[axis] + 8.0])
+	var kept := []
+	for v in out:
+		if not kept.any(func(k): return absf(k - v) < 5.0):
+			kept.append(v)
+	return kept
+
+
+## Tries every way from p, leaving along s, to q, going in on side e.
+func _ways(p: Vector2, s: Vector2, q: Vector2, e: Vector2, xs: Array, ys: Array, extra: float, hard: bool, best: Array, walls: Array, others: Array) -> void:
+	var up_out := s.x == 0.0
+	var up_in := e.x == 0.0
+	var clear := func(v: float, at: Vector2, way: Vector2) -> bool:   # this lane is out in front of that side
+		return (v - at.y) * way.y >= 12.0 if way.x == 0.0 else (v - at.x) * way.x >= 12.0
+	if not hard:
+		if up_out != up_in:
+			var c := Vector2(p.x, q.y) if up_out else Vector2(q.x, p.y)
+			if clear.call(c.y if up_out else c.x, p, s) and clear.call(c.x if up_out else c.y, q, e):
+				_weigh([p, c, q], extra, best, walls, others)
+		else:
+			for v in ys if up_out else xs:
+				if clear.call(v, p, s) and clear.call(v, q, e):
+					_weigh([p, Vector2(p.x, v), Vector2(q.x, v), q] if up_out else [p, Vector2(v, p.y), Vector2(v, q.y), q], extra, best, walls, others)
+		return
+	var first := (ys if up_out else xs).filter(func(v): return clear.call(v, p, s))
+	var last := (ys if up_in else xs).filter(func(v): return clear.call(v, q, e))
+	first.sort_custom(func(u, v): return absf(u - (p.y if up_out else p.x)) < absf(v - (p.y if up_out else p.x)))
+	last.sort_custom(func(u, v): return absf(u - (q.y if up_in else q.x)) < absf(v - (q.y if up_in else q.x)))
+	for v in first.slice(0, 3):
+		for w in last.slice(0, 3):
+			if up_out != up_in:
+				_weigh([p, Vector2(p.x, v), Vector2(w, v), Vector2(w, q.y), q] if up_out else [p, Vector2(v, p.y), Vector2(v, w), Vector2(q.x, w), q], extra, best, walls, others)
+			else:
+				for m in xs if up_out else ys:
+					_weigh([p, Vector2(p.x, v), Vector2(m, v), Vector2(m, w), Vector2(q.x, w), q] if up_out else [p, Vector2(v, p.y), Vector2(v, m), Vector2(w, m), Vector2(w, q.y), q], extra, best, walls, others)
+
+
+## Keeps the way in `best` if it beats it. Length counts, each corner counts like 70 more,
+## and running behind a card or along another link counts for much more.
+func _weigh(w: Array, extra: float, best: Array, walls: Array, others: Array) -> void:
+	var bad := extra + 70.0 * (w.size() - 2)
 	for i in range(1, w.size()):
-		bad += w[i - 1].distance_to(w[i]) * 0.001 + 0.05
+		bad += absf(w[i].x - w[i - 1].x) + absf(w[i].y - w[i - 1].y)
+	var segs := []
+	for i in range(1, w.size()):
+		segs.append(Rect2(w[i - 1], Vector2.ZERO).expand(w[i]).grow(0.5))
+	for o in others:   # links out of the same card do well to run together, and badly side by side
+		if not o[1]:
+			continue
+		for j in range(1, o[0].size()):
+			var t := Rect2(o[0][j - 1], Vector2.ZERO).expand(o[0][j]).grow(0.5)
+			for s in segs:
+				var on: Rect2 = s.intersection(t)
+				var near: Rect2 = s.grow(12.0).intersection(t)
+				if maxf(on.size.x, on.size.y) > 2.0 and minf(on.size.x, on.size.y) > 0.9:
+					bad -= maxf(on.size.x, on.size.y) * 0.6
+				elif maxf(near.size.x, near.size.y) > 26.0:
+					bad += 100.0
 	if bad >= best[0]:
 		return
-	for i in range(1, w.size()):
-		var seg := Rect2(w[i - 1], Vector2.ZERO).expand(w[i]).grow(3)
-		for n in lab.nodes:
-			if seg.intersects(Rect2(n.pos, CARD).grow(-6)):
-				bad += 10.0
+	for s in segs:
+		for r in walls:
+			if r.intersects(s):
+				bad += 2000.0
 		if bad >= best[0]:
 			return
-		for l in lab.links:
-			if l.a == from or not paths.has(l.id):   # links out of one card may share a lane
-				continue
-			var p: PackedVector2Array = paths[l.id]
-			for j in range(1, p.size()):
-				var both := seg.intersection(Rect2(p[j - 1], Vector2.ZERO).expand(p[j]).grow(3))
-				if maxf(both.size.x, both.size.y) > 16.0:
-					bad += 0.25
-	if bad < best[0]:
-		best[0] = bad
-		best[1] = PackedVector2Array(w)
+	for o in others:
+		if o[1]:
+			continue
+		var p: PackedVector2Array = o[0]
+		if (p[-1].distance_to(w[-1]) < 14.0 or p[-1].distance_to(w[0]) < 14.0 or p[0].distance_to(w[-1]) < 14.0):
+			bad += 90.0
+		for j in range(1, p.size()):
+			var t := Rect2(p[j - 1], Vector2.ZERO).expand(p[j]).grow(0.5)
+			for s in segs:
+				var near: Rect2 = s.grow(6.0).intersection(t)
+				if near.has_area():
+					if maxf(near.size.x, near.size.y) > 18.0:
+						bad += 160.0
+					else:
+						bad += 12.0
+		if bad >= best[0]:
+			return
+	best[0] = bad
+	best[1] = PackedVector2Array(w)
 
 
 ## A path with its corners rounded. It runs on a little way under the card it goes into.
 static func curve(w: PackedVector2Array) -> PackedVector2Array:
 	var pts := w.duplicate()
+	pts[0] -= (pts[1] - pts[0]).normalized() * 10.0
 	pts[-1] += (pts[-1] - pts[-2]).normalized() * 16.0
 	var out := PackedVector2Array([pts[0]])
 	for i in range(1, pts.size() - 1):
