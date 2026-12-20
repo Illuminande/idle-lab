@@ -6,7 +6,7 @@ config_version=5
 [application]
 
 config/name="Idle Lab"
-config/version="2.2.0"
+config/version="2.3.0"
 config/description="Wire medieval crafts together and let them run."
 run/max_fps=60
 run/main_scene="res://main.tscn"
