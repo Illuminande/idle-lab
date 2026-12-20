@@ -23,6 +23,8 @@ static func board() -> Lab:
 	lab.credits = 2.0e6
 	for r in ["nail", "acorn", "prism"]:
 		lab.relics[r] = true
+	for k in ["smithy", "brewery", "iron_mine"]:   # a few are being upgraded
+		made[k].left = Lab.build_time(made[k].tier) * 0.6
 	lab.tidy()
 	lab.solve()
 	return lab

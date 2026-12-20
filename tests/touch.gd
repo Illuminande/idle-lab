@@ -76,9 +76,10 @@ func press(what: String, arg = null) -> void:
 
 
 func tray(kind: String) -> Vector2:
+	m.tray_skill = m.CARDS[kind].skill
 	var i: int = m.tray_kinds().find(kind)
-	m.tray_x = clampf(i * 162.0 - 150.0, 0.0, m.tray_max())
-	return Vector2(91 + i * 162.0 - m.tray_x, m.low() + 120)
+	m.tray_x = clampf(i * 132.0 - 150.0, 0.0, m.tray_max())
+	return Vector2(76 + i * 132.0 - m.tray_x, m.low() + 180)
 
 
 func mid(n) -> Vector2:
@@ -103,12 +104,15 @@ func run() -> void:
 	await drag(m.screen(m.out_port(smelt)), mid(shop))
 	check(lab.guide == 2, "step 2: smelter to market")
 	lab.advance(20.0)
-	check(lab.credits > 50.0, "coins come in")
+	check(lab.credits > 25.0, "coins come in")
 	await tap(mid(mine))
 	check(m.chosen == mine.id, "a tap opens the card")
 	await shot("3_card")
 	await press("up")
-	check(mine.tier == 2 and lab.guide == 3, "step 3: upgrade")
+	check(mine.left > 9.0 and mine.tier == 1 and lab.guide == 3, "step 3: an upgrade starts building")
+	await shot("3b_building")
+	lab.advance(11.0)
+	check(mine.tier == 2 and mine.left == 0.0, "and is done a moment later")
 	await press("close")
 	lab.credits = 500.0
 	await shot("4_tray")
@@ -116,7 +120,7 @@ func run() -> void:
 	var forest = m.first("forest")
 	check(forest != null and lab.credits < 475.0 and lab.guide == -1, "step 4: a card comes up from the tray")
 	var was: Vector2 = forest.pos
-	await drag(mid(forest), mid(forest) + Vector2(0, 250))
+	await drag(mid(forest), mid(forest) + Vector2(0, 280))
 	check(forest.pos != was and fposmod(forest.pos.x, 30.0) == 0.0, "cards move and keep to the grid")
 	await drag(mid(forest), mid(smelt))
 	check(not Rect2(forest.pos, m.CARD).intersects(Rect2(smelt.pos, m.CARD)), "cards never lie on top of each other")
@@ -124,8 +128,10 @@ func run() -> void:
 	check(m.tray_tip == "mill", "tapping the tray explains the card")
 	await drag(tray("iron_mine"), Vector2(360, 500))
 	check(m.first("iron_mine") == null and m.toast.contains("level 10"), "a locked card stays put")
-	m.tray_x = 0.0
-	await drag(Vector2(500, m.low() + 120), Vector2(200, m.low() + 125))
+	await press("skill", "forging")
+	check(m.tray_tip == "" and m.tray_kinds()[0] == "smelter", "the tray shows one skill at a time")
+	await shot("4b_smithing")
+	await drag(Vector2(500, m.low() + 180), Vector2(200, m.low() + 185))
 	check(m.tray_x > 200.0, "the tray scrolls")
 	var had: float = lab.credits
 	await drag(mid(forest), m.sell_box().get_center(), "6_selling")

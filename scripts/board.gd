@@ -16,7 +16,8 @@ const BAD := Color("#e58a70")
 
 const BAR_H := 92.0
 const NAV_H := 84.0
-const TRAY_H := 208.0
+const TRAY_H := 276.0
+const TRAY_CARDS := 100.0     # how far down the tray its cards start
 const PANEL_H := 330.0
 const SELL_W := 132.0
 const HIT := 46.0            # how close a finger has to come to a port
@@ -52,6 +53,7 @@ var held_from := Vector2.ZERO
 var held_kind := ""          # card being dragged up from the tray
 var grab := Vector2.ZERO
 var tray_x := 0.0
+var tray_skill := "mining"
 var tray_tip := ""
 var paths := {}              # wire id -> its corners
 var paths_key := 0
@@ -126,7 +128,7 @@ func out_port(n: Dictionary) -> Vector2:
 
 func in_port(n: Dictionary, good: String) -> Vector2:
 	var goods: Array = CARDS[n.kind]["in"].keys()
-	var x := 0.0 if goods.size() < 2 else (goods.find(good) - (goods.size() - 1) * 0.5) * 52.0
+	var x := 0.0 if goods.size() < 2 else (goods.find(good) - (goods.size() - 1) * 0.5) * 48.0
 	return n.pos + Vector2(CARD.x * 0.5 + x, 0)
 
 
@@ -218,8 +220,8 @@ func route(a: Vector2, b: Vector2, lane: int) -> PackedVector2Array:
 	var y2 := b.y - 46.0 + off
 	var ways := []
 	if b.y - a.y > 40.0:
-		if b.y - a.y < 92.0:
-			y1 = (a.y + b.y) * 0.5
+		if b.y - a.y < 110.0:   # cards in neighbouring rows share one gap
+			y1 = (a.y + b.y) * 0.5 + off * clampf((b.y - a.y - 40.0) / 30.0, 0.0, 1.0)
 			y2 = y1
 		ways = [[a, Vector2(a.x, y1), Vector2(b.x, y1), b], [a, Vector2(a.x, y2), Vector2(b.x, y2), b]]
 	for i in 12:
@@ -253,16 +255,9 @@ static func along(pts: PackedVector2Array, d: float) -> Vector2:
 
 # ---------------- the tray ----------------
 
-## Cards you can build, then the next one each skill will bring.
+## The cards of the skill the tray is showing, in the order they open.
 func tray_kinds() -> Array:
-	var out := []
-	for s in Lab.SKILLS:
-		for k in CARDS:
-			if CARDS[k].skill == s and lab.open(k):
-				out.append(k)
-	var soon := Lab.SKILLS.keys().map(func(s): return lab.next_card(s)).filter(func(k): return k != "")
-	soon.sort_custom(func(x, y): return CARDS[x].lv < CARDS[y].lv)
-	return out + soon
+	return CARDS.keys().filter(func(k): return CARDS[k].skill == tray_skill)
 
 
 func tray_max() -> float:

@@ -18,22 +18,25 @@ const GROW := 1.5           # what one upgrade does to a card's output
 ## An upgrade's price is the seconds of the card's own work it takes to earn. That climbs
 ## fast over the first sizes, which makes the wall, and then slowly.
 const WAIT := 12.0
-const WAIT_EARLY := 2.4
+const WAIT_EARLY := 2.6
 const WAIT_LATE := 1.03
 const WALL := 8              # the size where it turns
 const XP_CARD := 0.45        # xp a second from a busy level 1 card
 const XP_LV := 0.005         # what each level a card needs adds to that, as a share
 const XP_SIZE := 0.06        # and each upgrade
-const XP_99 := 1.0e8
-const XP_CURVE := 4.6
+## Seconds an upgrade takes to build, by size. The last one goes for every size after.
+## This is the wall: start all you can, and come back when they are done.
+const BUILD := [10, 30, 120, 600, 2700, 7200, 14400, 21600, 28800, 36000, 43200, 50400, 57600, 64800, 72000, 79200, 86400]
+const XP_99 := 9.0e8
+const XP_CURVE := 5.0
 const BACK := 0.5            # what a used card sells for
 const AWAY_MAX := 86400.0
 const FIND_DAYS := 2.5       # days of work to the first relic. Later ones are slower
-const ROUNDS := 48
-const SIZE := Vector2(150, 118)
+const ROUNDS := 32
+const SIZE := Vector2(120, 158)
 const GRID := 30.0
 
-var nodes: Array = []    # {id, kind, pos, tier, made}
+var nodes: Array = []    # {id, kind, pos, tier, made, left}. left: seconds until an upgrade is built
 var links: Array = []    # {id, a, b}
 var xp := {}
 var relics := {}
@@ -67,12 +70,12 @@ func _init() -> void:
 
 func start() -> void:
 	add("copper_mine", Vector2(0, 0))
-	add("smelter", Vector2(180, 210))
-	add("market", Vector2(0, 420))
+	add("smelter", Vector2(180, 240))
+	add("market", Vector2(0, 480))
 
 
 func add(kind: String, pos: Vector2) -> Dictionary:
-	var n := {"id": _next, "kind": kind, "pos": pos, "tier": 1, "made": 0.0}
+	var n := {"id": _next, "kind": kind, "pos": pos, "tier": 1, "made": 0.0, "left": 0.0}
 	_next += 1
 	nodes.append(n)
 	_by_id[n.id] = n
@@ -191,18 +194,30 @@ func buy(kind: String, pos: Vector2):
 
 
 func upgrade(n: Dictionary) -> bool:
-	if n.tier >= MAX_SIZE or credits < up_cost(n):
+	if n.tier >= MAX_SIZE or n.left > 0.0 or credits < up_cost(n):
 		return false
 	credits -= up_cost(n)
-	n.tier += 1
-	dirty = true
+	n.left = build_time(n.tier)
 	return true
+
+
+static func build_time(size: int) -> float:
+	return float(BUILD[mini(size, BUILD.size()) - 1])
+
+
+## Seconds until the next upgrade is built, or 0 when none is on the way.
+func next_built() -> float:
+	var least := 0.0
+	for n in nodes:
+		if n.left > 0.0 and (least == 0.0 or n.left < least):
+			least = n.left
+	return least
 
 
 ## Everything back for a card that never worked, half for one that did.
 func worth(n: Dictionary) -> float:
 	var sum: float = CARDS[n.kind].cost * pow(COPY, count(n.kind) - 1)
-	for t in range(1, n.tier):
+	for t in range(1, n.tier + (1 if n.left > 0.0 else 0)):
 		sum += up_price(n.kind, t)
 	return floorf(sum * (BACK if n.made > 0.0 else 1.0))
 
@@ -263,87 +278,140 @@ func capacity(n: Dictionary) -> float:
 	return CARDS[n.kind].rate * pow(GROW, n.tier - 1) * speed(n.kind)
 
 
-## Shares `amount` out so that small asks are met in full and the rest is split evenly.
-static func share(amount: float, asks: Dictionary) -> Dictionary:
-	var out := {}
-	var order := asks.keys()
-	order.sort_custom(func(x, y): return asks[x] < asks[y])
-	var left := amount
-	for i in order.size():
-		out[order[i]] = minf(asks[order[i]], left / (order.size() - i))
-		left -= out[order[i]]
-	return out
-
+static var _rank := {}
 
 ## Nobody makes more than is taken, and what one card can't use goes to the others.
-## Each round asks back up the wires and then sends goods down them.
+## Each round asks back up the wires, then sends goods down them. Cards and wires are
+## numbered first: this runs on every change, so it has to be quick on a phone.
 func solve() -> void:
 	dirty = false
-	var rank := ITEMS.keys()
+	if _rank.is_empty():
+		for g in ITEMS:
+			_rank[g] = _rank.size()
+		_rank[""] = 999
 	var order := nodes.duplicate()
-	order.sort_custom(func(x, y): return rank.find(CARDS[x.kind].out) < rank.find(CARDS[y.kind].out))
-	var shops := order.filter(func(n): return is_shop(n.kind))
-	order = order.filter(func(n): return not is_shop(n.kind))
-	var ins := {}
-	var outs := {}
+	order.sort_custom(func(x, y): return _rank[CARDS[x.kind].out] < _rank[CARDS[y.kind].out])
+	var count_ := order.size()
+	var at := {}
+	var cap := PackedFloat64Array()
+	var ins := []       # card -> one list of wires for each good it takes (shops: one list, dearest first)
+	var need := []      # card -> how many of each good one run takes
+	var outs := []
+	var shop := []
 	full.clear()
-	for n in nodes:
-		ins[n.id] = []
-		outs[n.id] = []
-		full[n.id] = capacity(n)
-	for l in links:
-		ins[l.b].append(l)
-		outs[l.a].append(l)
-	var limit := {}     # card id -> {good: the most the other goods allow it to make}
-	var asks := {}      # wire id -> goods a second it could use
-	var other := {}     # wire id -> what the other wires with the same good bring
-	var got := {}
-	carry.clear()
-	lack.clear()
+	for i in count_:
+		var n: Dictionary = order[i]
+		at[n.id] = i
+		cap.append(capacity(n))
+		full[n.id] = cap[i]
+		shop.append(is_shop(n.kind))
+		outs.append(PackedInt32Array())
+		var lists := [[]]
+		if not shop[i]:
+			lists = CARDS[n.kind]["in"].keys().map(func(_g): return [])
+		ins.append(lists)
+		need.append(PackedFloat64Array(CARDS[n.kind]["in"].values()))
+	var wires := links.size()
+	var price := PackedFloat64Array()
+	for w in wires:
+		var l: Dictionary = links[w]
+		var a: int = at[l.a]
+		var b: int = at[l.b]
+		var good: String = CARDS[order[a].kind].out
+		price.append(ITEMS[good][1])
+		outs[a].append(w)
+		ins[b][0 if shop[b] else CARDS[order[b].kind]["in"].keys().find(good)].append(w)
+	for i in count_:
+		if shop[i]:
+			ins[i][0].sort_custom(func(x, y): return price[x] > price[y])
+	var flow := PackedFloat64Array()   # goods a second on each wire
+	var asks := PackedFloat64Array()   # and what its card could use
+	flow.resize(wires)
+	asks.resize(wires)
+	var made := cap.duplicate()
+	var limit := []     # card -> for each good, the most its other goods allow
+	for i in count_:
+		var lim := PackedFloat64Array()
+		lim.resize(need[i].size())
+		lim.fill(INF)
+		limit.append(lim)
 	for k in ROUNDS:
-		for n in shops:
-			var room: float = full[n.id]
-			var by_price: Array = ins[n.id].duplicate()
-			by_price.sort_custom(func(x, y): return _price(x) > _price(y))
-			for l in by_price:   # the dearest goods go first
-				asks[l.id] = maxf(0.0, room)
-				room -= carry.get(l.id, 0.0)
-		for i in range(order.size() - 1, -1, -1):
-			var n: Dictionary = order[i]
-			var taken := 0.0
-			for l in outs[n.id]:
-				taken += asks.get(l.id, 0.0)
-			var want := minf(full[n.id], taken)
-			for l in ins[n.id]:
-				var good: String = _good(l)
-				var most: float = minf(want, limit.get(n.id, {}).get(good, INF)) * CARDS[n.kind]["in"][good]
-				var here: float = carry.get(l.id, 0.0)
-				var all: float = here + other.get(l.id, 0.0)
-				asks[l.id] = most * here / all if all > most else most - all + here
-		for n in order:
-			var made := _made(n, ins[n.id], limit, other, 1.0 + 0.5 * maxf(0.0, 1.0 - k / (ROUNDS - 8.0)))
-			var mine := {}
-			for l in outs[n.id]:
-				mine[l.id] = asks.get(l.id, 0.0)
-			mine = share(made, mine)
-			var sent := 0.0
-			for id in mine:
-				carry[id] = mine[id]
-				sent += mine[id]
-			got[n.id] = sent
-			lack[n.id] = "" if sent < made * 0.999 or made > full[n.id] * 0.98 else _short(n, ins[n.id])
-	run = got
+		# early rounds ask for a little more than now, so a card's goods can grow together
+		var slack := 1.0 + 0.5 * maxf(0.0, 1.0 - k / (ROUNDS - 6.0))
+		for i in range(count_ - 1, -1, -1):
+			if shop[i]:
+				var room := cap[i]
+				for w in ins[i][0]:   # the dearest goods go first
+					asks[w] = maxf(0.0, room)
+					room -= flow[w]
+				continue
+			var want := 0.0
+			for w in outs[i]:
+				want += asks[w]
+			want = minf(want, cap[i])
+			for g in ins[i].size():
+				var most: float = minf(want, limit[i][g]) * need[i][g]
+				var sum := 0.0
+				for w in ins[i][g]:
+					sum += flow[w]
+				for w in ins[i][g]:
+					asks[w] = most * flow[w] / sum if sum > most else most - sum + flow[w]
+		for i in count_:
+			if shop[i]:
+				continue
+			var can := cap[i]
+			var goods: int = ins[i].size()
+			var bring := PackedFloat64Array()
+			for g in goods:
+				var sum := 0.0
+				for w in ins[i][g]:
+					sum += flow[w]
+				bring.append(sum / need[i][g])
+				can = minf(can, bring[g])
+			for g in goods:
+				var lim := INF
+				for h in goods:
+					if h != g:
+						lim = minf(lim, maxf(bring[h] * slack, cap[i] * 0.02 if slack > 1.0 else 0.0))
+				limit[i][g] = lim
+			made[i] = can
+			_share(can, outs[i], asks, flow)
+	# last, from the shops back: every wire carries just what its card uses
+	carry.clear()
+	run.clear()
+	lack.clear()
 	rate = 0.0
-	for n in shops:
-		var left: float = full[n.id]
-		var by_price: Array = ins[n.id].duplicate()
-		by_price.sort_custom(func(x, y): return _price(x) > _price(y))
-		for l in by_price:
-			var took := minf(left, carry.get(l.id, 0.0))
-			carry[l.id] = took
-			left -= took
-			rate += took * _price(l) * CARDS[n.kind].pay * (1.0 + fx("pay"))
-		run[n.id] = full[n.id] - left
+	for i in range(count_ - 1, -1, -1):
+		var n: Dictionary = order[i]
+		if shop[i]:
+			var left := cap[i]
+			for w in ins[i][0]:
+				flow[w] = minf(left, flow[w])
+				left -= flow[w]
+				rate += flow[w] * price[w] * CARDS[n.kind].pay * (1.0 + fx("pay"))
+			run[n.id] = cap[i] - left
+			continue
+		var sent := 0.0
+		var asked := 0.0
+		for w in outs[i]:
+			sent += flow[w]
+			asked += asks[w]
+		run[n.id] = sent
+		var least := INF
+		var short := ""
+		for g in ins[i].size():
+			var sum := 0.0
+			for w in ins[i][g]:
+				sum += flow[w]
+			if sum / need[i][g] < least:
+				least = sum / need[i][g]
+				short = CARDS[n.kind]["in"].keys()[g]
+			var trim: float = minf(1.0, sent * need[i][g] / sum) if sum > 0.0 else 0.0
+			for w in ins[i][g]:
+				flow[w] *= trim
+		lack[n.id] = short if made[i] < cap[i] * 0.98 and asked > sent * 1.001 else ""
+	for w in wires:
+		carry[links[w].id] = flow[w]
 	xp_rate.clear()
 	for n in nodes:
 		var c: Dictionary = CARDS[n.kind]
@@ -351,55 +419,33 @@ func solve() -> void:
 		xp_rate[c.skill] = xp_rate.get(c.skill, 0.0) + each * busy(n) * (1.0 + fx("xp"))
 
 
+## Shares `amount` over wires so that small asks are met in full and the rest is split evenly.
+static func _share(amount: float, out: PackedInt32Array, asks: PackedFloat64Array, flow: PackedFloat64Array) -> void:
+	var many := out.size()
+	if many == 1:
+		flow[out[0]] = minf(amount, asks[out[0]])
+		return
+	var total := 0.0
+	for w in out:
+		total += asks[w]
+	if total <= amount:
+		for w in out:
+			flow[w] = asks[w]
+		return
+	var by_size := Array(out)
+	by_size.sort_custom(func(x, y): return asks[x] < asks[y])
+	for i in many:
+		var w: int = by_size[i]
+		flow[w] = minf(asks[w], amount / (many - i))
+		amount -= flow[w]
+
+
 func _good(l: Dictionary) -> String:
 	return CARDS[_by_id[l.a].kind].out
 
 
-func _price(l: Dictionary) -> float:
-	return ITEMS[_good(l)][1]
-
-
-## What a card can make from what its wires bring, and what each good leaves room for.
-func _made(n: Dictionary, wires: Array, limit: Dictionary, other: Dictionary, slack: float) -> float:
-	var needs: Dictionary = CARDS[n.kind]["in"]
-	var sum := {}
-	for g in needs:
-		sum[g] = 0.0
-	for l in wires:
-		sum[_good(l)] += carry.get(l.id, 0.0)
-	for l in wires:
-		other[l.id] = sum[_good(l)] - carry.get(l.id, 0.0)
-	var made: float = full[n.id]
-	var lim := {}
-	for g in needs:
-		made = minf(made, sum[g] / needs[g])
-		lim[g] = INF
-		for h in needs:
-			if h != g:
-				# early rounds ask a little more than now, so both can grow together
-				lim[g] = minf(lim[g], maxf(sum[h] / needs[h] * slack, full[n.id] * 0.02 if slack > 1.0 else 0.0))
-	limit[n.id] = lim
-	return made
-
-
 func busy(n: Dictionary) -> float:
 	return clampf(run.get(n.id, 0.0) / maxf(full.get(n.id, 1.0), 1e-9), 0.0, 1.0)
-
-
-## The good this card has the least of, for what it needs.
-func _short(n: Dictionary, wires: Array) -> String:
-	var least := INF
-	var out := ""
-	for g in CARDS[n.kind]["in"]:
-		var s := 0.0
-		for l in wires:
-			if _good(l) == g:
-				s += carry.get(l.id, 0.0)
-		s /= CARDS[n.kind]["in"][g]
-		if s < least:
-			least = s
-			out = g
-	return out
 
 
 ## What a card is up to, in words.
@@ -430,6 +476,13 @@ func step(dt: float) -> void:
 	credits += rate * dt
 	for n in nodes:
 		n.made += run.get(n.id, 0.0) * dt
+		if n.left > 0.0:
+			n.left -= dt
+			if n.left <= 0.001:
+				n.left = 0.0
+				n.tier += 1
+				dirty = true
+				events.append({"k": "built", "id": n.id})
 	for k in xp_rate:
 		if xp_rate[k] > 0.0:
 			_learn(k, xp_rate[k] * dt)
@@ -465,6 +518,8 @@ func advance(seconds: float, longest := 600.0) -> void:
 	var left := seconds
 	while left > 0.0:
 		var dt := minf(left, longest)
+		if next_built() > 0.0:
+			dt = minf(dt, next_built())
 		step(dt)
 		left -= dt
 
@@ -474,13 +529,14 @@ func away(seconds: float) -> Dictionary:
 	var before := credits
 	var had := _lv.duplicate()
 	var old := relics.keys()
+	var sizes := nodes.reduce(func(c, n): return c + n.tier, 0) as int
 	advance(clampf(seconds, 0.0, AWAY_MAX), 300.0)
 	events.clear()
 	var ups := []
 	for k in SKILLS:
 		if _lv[k] > had[k]:
 			ups.append([k, _lv[k]])
-	return {"seconds": seconds, "credits": credits - before, "levels": ups, "relics": relics.keys().filter(func(r): return not old.has(r))}
+	return {"seconds": seconds, "credits": credits - before, "levels": ups, "built": nodes.reduce(func(c, n): return c + n.tier, 0) - sizes, "relics": relics.keys().filter(func(r): return not old.has(r))}
 
 
 # ---------------- tidying ----------------
@@ -530,25 +586,25 @@ func tidy() -> void:
 			for i in rows[d].size():
 				at[rows[d][i].id] = (i - (rows[d].size() - 1) * 0.5) * step_x
 	for n in nodes:
-		n.pos = (Vector2(at[n.id], depth[n.id] * 210.0)).snapped(Vector2(GRID, GRID))
+		n.pos = (Vector2(at[n.id], depth[n.id] * 240.0)).snapped(Vector2(GRID, GRID))
 
 
 # ---------------- saves ----------------
 
 func to_dict() -> Dictionary:
-	var ns := nodes.map(func(n): return {"id": n.id, "kind": n.kind, "x": n.pos.x, "y": n.pos.y, "tier": n.tier, "made": n.made})
-	return {"v": 6, "nodes": ns, "links": links.duplicate(true), "xp": xp.duplicate(), "relics": relics.keys(),
+	var ns := nodes.map(func(n): return {"id": n.id, "kind": n.kind, "x": n.pos.x, "y": n.pos.y, "tier": n.tier, "made": n.made, "left": n.left})
+	return {"v": 7, "nodes": ns, "links": links.duplicate(true), "xp": xp.duplicate(), "relics": relics.keys(),
 		"credits": credits, "played": played, "guide": guide, "next_id": _next}
 
 
 func from_dict(d: Dictionary) -> void:
 	var v := int(d.get("v", 1))
-	if v == 5:   # only the first trial of this version wrote these
+	if v in [5, 6]:   # only trials of this version wrote these
 		start()
 		return
 	credits = float(d.get("credits", 0.0))
 	played = float(d.get("played", 0.0))
-	guide = int(d.get("guide", -1)) if v >= 6 else -1
+	guide = int(d.get("guide", -1)) if v >= 7 else -1
 	if v < 5:
 		_from_old(d)
 	else:
@@ -573,7 +629,7 @@ func from_dict(d: Dictionary) -> void:
 			tier = 1 + ceili((tier - 1) * log(2.0) / log(GROW))   # and now it adds half
 		if not CARDS.has(kind):
 			continue
-		var m := {"id": int(n.id), "kind": kind, "pos": Vector2(n.x, n.y), "tier": clampi(tier, 1, MAX_SIZE), "made": float(n.get("made", 0.0))}
+		var m := {"id": int(n.id), "kind": kind, "pos": Vector2(n.x, n.y), "tier": clampi(tier, 1, MAX_SIZE), "made": float(n.get("made", 0.0)), "left": float(n.get("left", 0.0))}
 		nodes.append(m)
 		_by_id[m.id] = m
 		_next = maxi(_next, m.id + 1)

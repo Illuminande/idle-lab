@@ -52,15 +52,16 @@ func _initialize() -> void:
 
 ## Seconds until something worth buying can be bought.
 func next_in(lab) -> float:
-	lab.solve()
+	if lab.dirty:
+		lab.solve()
 	var least := INF
 	for x in lab.nodes:
 		if lab.busy(x) > 0.95:
-			least = minf(least, lab.up_cost(x))
+			least = minf(least, maxf(x.left, maxf(0.0, lab.up_cost(x) - lab.credits) / maxf(lab.rate, 0.01)))
 	for k in Lab.CARDS:
 		if lab.open(k) and lab.count(k) == 0:
-			least = minf(least, lab.cost(k))
-	return maxf(0.0, least - lab.credits) / maxf(lab.rate, 0.01)
+			least = minf(least, maxf(0.0, lab.cost(k) - lab.credits) / maxf(lab.rate, 0.01))
+	return least
 
 
 func when(t: float) -> String:
@@ -89,10 +90,13 @@ func play(lab) -> void:
 			wire(lab)
 			taps += 1
 	for i in 60:
-		lab.solve()
+		if lab.dirty:
+			lab.solve()
 		var best = null
 		for n in lab.nodes:
-			if lab.busy(n) > 0.95 and n.tier < Lab.MAX_SIZE and (best == null or lab.up_cost(n) < lab.up_cost(best)):
+			# a full shop comes first, or the cheap goods find no room and their skill stands still
+			var dear := 0.1 if Lab.is_shop(n.kind) else 1.0
+			if n.left <= 0.0 and lab.busy(n) > 0.95 and n.tier < Lab.MAX_SIZE and (best == null or lab.up_cost(n) * dear < lab.up_cost(best) * (0.1 if Lab.is_shop(best.kind) else 1.0)):
 				best = n
 		if best == null or not lab.upgrade(best):
 			break
