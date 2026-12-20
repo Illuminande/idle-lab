@@ -15,10 +15,7 @@ func _init() -> void:
 		var lab := Lab.new()
 		lab.from_dict(d)
 		lab.solve()
-		var was := {}
-		for k in d.xp:
-			was[k] = Lab.old_level(d.xp[k])
-		check(Lab.SKILLS.keys().all(func(k): return lab.level(k) >= was.get(k, 1)) and lab.level("farming") >= was.get("cooking", 1), file + ": levels kept %s" % str(was))
+		check(lab.hall > 5 and lab.count("hall") == 1 and lab.count("store") == 1, file + ": Town Hall at level %d, with a Storehouse" % lab.hall)
 		check(lab.credits >= d.credits, file + ": coins kept, %d to %d" % [d.credits, lab.credits])
 		check(d.relics.all(func(r): return lab.relics.has(r)), file + ": relics kept")
 		check(lab.rate > 0.0 and lab.nodes.size() >= 3, file + ": %d of %d cards, %d of %d wires, %.1f coins a second" % [lab.nodes.size(), d.nodes.size(), lab.links.size(), d.links.size(), lab.rate])

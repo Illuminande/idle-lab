@@ -62,6 +62,9 @@ func _init() -> void:
 	for seed_ in 30:
 		var g := Lab.new()
 		g.rng.seed = seed_
+		g.hall = g.rng.randi_range(1, 24)
+		for good in Lab.ITEMS:
+			g.stock[good] = [0.0, 50.0, 1.0e9][g.rng.randi_range(0, 2)]
 		for id in Lab.CARDS:
 			for i in g.rng.randi_range(1, 2):
 				g.add(id, Vector2.ZERO).tier = g.rng.randi_range(1, 4)
@@ -75,16 +78,85 @@ func _init() -> void:
 			for l in g.links:
 				if l.a == n.id:
 					out += g.carry[l.id]
-			if not Lab.is_shop(n.kind) and (out > g.run[n.id] * 1.001 + 1e-6 or out > g.full[n.id] * 1.001):
+			if not Lab.is_sink(n.kind) and (out > g.run[n.id] * 1.001 + 1e-6 or out > g.full[n.id] * 1.001):
 				check(false, "seed %d %s sends more than it makes" % [seed_, n.kind])
-			for i in Lab.CARDS[n.kind]["in"]:
+			for i in g.takes(n):
 				var in_ := 0.0
 				for l in g.links:
-					if l.b == n.id and Lab.CARDS[g.node_by_id(l.a).kind].out == i:
+					if l.b == n.id and g._good(l) == i:
 						in_ += g.carry[l.id]
-				var use: float = g.run[n.id] * Lab.CARDS[n.kind]["in"][i]
+				var use: float = g.run[n.id] * g.takes(n)[i]
 				if absf(in_ - use) > 0.001 * maxf(use, 0.05):
 					check(false, "seed %d %s takes %.3f %s but uses %.3f" % [seed_, n.kind, in_, i, use])
+		var moved := {}
+		for l in g.links:
+			if Lab.is_store(g.node_by_id(l.b).kind):
+				moved[g._good(l)] = moved.get(g._good(l), 0.0) + g.carry[l.id]
+			if l.has("g"):
+				moved[l.g] = moved.get(l.g, 0.0) - g.carry[l.id]
+		for good in moved:
+			if not near(g.into.get(good, 0.0) - g.off.get(good, 0.0), moved[good]):
+				check(false, "seed %d the pile of %s doesn't add up" % [seed_, good])
+			if g.stock[good] == 0.0 and moved[good] < -0.001:
+				check(false, "seed %d an empty pile of %s gives %.3f" % [seed_, good, moved[good]])
+			if g.stock[good] == 1.0e9 and moved[good] > maxf(0.05 * g.into.get(good, 0.0), 0.2):
+				check(false, "seed %d a full pile of %s takes %.3f" % [seed_, good, moved[good]])
+	# the pile: cards come first, the rest is kept, and a full or empty one says so
+	var p1 := Lab.new()
+	var pf: Dictionary = p1.add("farm", Vector2.ZERO)
+	var pm: Dictionary = p1.add("mill", Vector2.ZERO)
+	var ps: Dictionary = p1.add("store", Vector2.ZERO)
+	p1.link(pf, ps)
+	p1.advance(50.0)
+	check(near(p1.stock.wheat, 50.0) and p1.flags.get(pf.id, []).is_empty(), "wheat piles up")
+	check(p1.link(ps, pm) != null and p1._good(p1.links[1]) == "wheat" and p1.cant_link(ps, pm) != "", "the Storehouse feeds a mill, once")
+	p1.link(pm, ps)
+	p1.solve()
+	check(near(p1.run[pm.id], 1.0) and near(p1.into.wheat - p1.off.wheat, -1.0), "and the pile shrinks")
+	p1.advance(60.0)
+	p1.solve()
+	check(p1.stock.wheat < 0.01 and near(p1.run[pm.id], 0.5) and p1.state(pm).contains("out of wheat"), "an empty pile passes on what comes in: %s" % p1.state(pm))
+	p1.advance(2000.0)
+	check(near(p1.stock.flour, 200.0) and p1.flags[pm.id][1] == "output full" and p1.state(ps).contains("flour"), "a full one stops the mill: %s" % p1.state(ps))
+	p1.links.clear()
+	p1.link(pf, ps)
+	p1.link(pf, pm)
+	p1.link(pm, ps)
+	p1.stock = {}
+	p1.solve()
+	check(near(p1.run[pm.id], 0.5) and p1.into.get("wheat", 0.0) < 0.001, "cards are served before the pile")
+	# the Town Hall
+	var th := Lab.new()
+	th.start()
+	var ha: Dictionary = th.nodes[-1]
+	var tc: Dictionary = th.add("carpenter", Vector2.ZERO)
+	for x in [["forest", tc], ["copper_mine", th.nodes[1]]]:
+		var y := th.add(x[0], Vector2.ZERO)
+		y.tier = 9
+		th.link(y, x[1])
+	tc.tier = 5
+	th.nodes[1].tier = 5
+	check(th.link(tc, ha) != null and th.cant_link(th.nodes[0], ha).contains("planks"), "the Town Hall says what it wants")
+	th.advance(30.0)
+	check(th.hall_work == 0.0 and th.state(ha).contains("copper"), "it needs all of it: %s" % th.state(ha))
+	th.link(th.nodes[1], ha)
+	check(not th.open("kiln"), "the next cards are shut")
+	th.advance(181.0)
+	check(th.hall == 2 and th.open("kiln") and th.events[0].new.has("Charcoal") and not th.links.any(func(l): return l.b == ha.id), "then it grows, opens cards and lets go of old links")
+	check(not th.upgrade(ha) and near(th.speed("forest"), 1.0 + Lab.HALL_SPEED), "every card gets faster")
+	for lv in range(1, Lab.HALL.size() + 1):
+		var made_ := []
+		for x in Lab.CARDS:
+			if Lab.CARDS[x].hall <= lv:
+				made_.append(Lab.CARDS[x].out)
+		for g in Lab.HALL[lv - 1][1]:
+			if not g in made_:
+				check(false, "hall %d wants %s, which nothing makes yet" % [lv, g])
+		for x in Lab.CARDS:
+			if Lab.CARDS[x].hall <= lv:
+				for g in Lab.CARDS[x]["in"].keys() + Lab.CARDS[x].mats:
+					if not g in made_:
+						check(false, "%s at hall %d needs %s too early" % [x, lv, g])
 	var f2 := Lab.new()
 	var farm: Dictionary = f2.add("farm", Vector2.ZERO)
 	var mill: Dictionary = f2.add("mill", Vector2.ZERO)
@@ -115,8 +187,7 @@ func _init() -> void:
 	# one Forge for every ore
 	var fo := Lab.new()
 	fo.credits = 1.0e6
-	fo.xp.forging = Lab.xp_for(12)
-	fo._relevel("forging")
+	fo.hall = 4
 	var forge = fo.buy("smelter", Vector2.ZERO)
 	check(fo.cost("smelter") == 80.0 and fo.cost("iron_smelter") == 80.0, "every Forge is the same card to buy")
 	var cu: Dictionary = fo.add("copper_mine", Vector2.ZERO)
@@ -129,7 +200,7 @@ func _init() -> void:
 	fo.link(forge, ma)
 	check(fo.cant_link(fe, forge).contains("another Forge"), "one ore at a time")
 	fo.unlink(fo.links[0].id)
-	check(fo.cant_link(ag, forge).contains("level 38"), "silver has to be learnt first")
+	check(fo.cant_link(ag, forge).contains("level 11"), "silver has to be learnt first")
 	var spent: float = forge.paid
 	check(fo.link(fe, forge) != null and forge.kind == "iron_smelter" and fo.links.size() == 2 and fo.worth(forge) == spent, "linking iron makes it smelt iron, for the same resale price")
 	check(fo.link(co, forge) != null, "and then it takes charcoal")
@@ -141,14 +212,18 @@ func _init() -> void:
 	var early = lab.buy("iron_mine", Vector2.ZERO)
 	check(early == null, "locked cards can't be bought")
 	var f = lab.buy("forest", Vector2(500, 0))
-	check(f != null and lab.credits == 970.0 and lab.cost("forest") == 60.0, "buying, and the next one costs more")
+	check(f != null and lab.credits == 970.0 and lab.cost("forest") == 60.0 and f.goods.is_empty(), "the first one takes only coins, and the next one costs more")
+	var need := lab.goods_for("forest")
+	check(not need.is_empty() and lab.buy("forest", Vector2.ZERO) == null, "which takes goods too: %s" % [need])
+	check(not lab.upgrade(f), "no goods, no upgrade")
+	lab.stock = {"planks": 100.0, "copper": 100.0}
 	var price := lab.up_cost(f)
-	check(lab.upgrade(f) and lab.credits == 970.0 - price and not lab.upgrade(f), "an upgrade is paid for and takes time")
+	check(lab.upgrade(f) and lab.credits == 970.0 and near(lab.stock.planks, 100.0 - price.planks) and not lab.upgrade(f), "an upgrade takes goods and time: %s" % [price])
 	lab.sell(f)
-	check(lab.credits == 1000.0, "an unused card gives everything back")
+	check(lab.credits == 1000.0 and lab.stock.planks == 100.0, "an unused card gives everything back")
 	var slow: Dictionary = lab.nodes[0]
 	slow.tier = 6
-	lab.credits += 1.0e6
+	lab.stock = {"planks": 1.0e6, "copper": 1.0e6}
 	check(lab.upgrade(slow), "a bigger one")
 	var mid := Lab.new()
 	mid.from_dict(JSON.parse_string(JSON.stringify(lab.to_dict())))
@@ -159,11 +234,6 @@ func _init() -> void:
 	var w := lab.worth(s)
 	lab.sell(s)
 	check(w == 20.0 and lab.credits == c + 20.0 and lab.links.size() == 1, "a used one gives half, and its wires go")
-	# levels
-	check(Lab.xp_for(2) < 100.0 and Lab.xp_for(99) == Lab.XP_99, "xp table: %d, %d" % [Lab.xp_for(2), Lab.xp_for(99)])
-	var e := Lab.new()
-	e._learn("mining", Lab.xp_for(20))
-	check(e.level("mining") == 20 and e.events[0].new == ["Clay Pit", "Iron Mine", "Quarry"], "levels open cards")
 	# saves
 	b.relics["egg"] = true
 	b.credits = 55.0
@@ -175,10 +245,11 @@ func _init() -> void:
 	print("INFO ", r.nodes.size(), b.nodes.size(), r.links.size(), b.links.size(), " ", r.rate, " ", b.rate)
 	check(r.nodes.size() == b.nodes.size() and r.links.size() == b.links.size() and r.credits == 55.0 and absf(r.rate / b.rate - 1.0) < 0.02 and r.relics.has("egg"), "save and load")
 	var bare: Dictionary = JSON.parse_string(JSON.stringify(b.to_dict()))
-	bare.xp.erase("fishing")
+	bare.v = 9
+	bare.xp = {"mining": 9.0e8, "crafting": 9.0e8 * pow(0.2, 5)}
 	var before := Lab.new()
 	before.from_dict(bare)
-	check(before.nodes.all(func(x): return x.paid > 0.0) and before.level("fishing") == 1 and before.open("pond") and before.nodes.size() == b.nodes.size(), "a 2.0 save gets Fishing at level 1")
+	check(before.hall == 16 and before.count("hall") == 1 and before.count("store") == 1 and before.nodes.size() == b.nodes.size() + 2, "a 2.3 save gets a Town Hall at level %d and a Storehouse" % before.hall)
 	check(Lab.copy_cost("forest", 3) == 240.0 and Lab.copy_cost("forest", 4) == 960.0, "the first copies are cheap")
 	var got := r.away(7200.0)
 	check(got.credits > 0.0 and near(got.credits, r.credits - 55.0), "time away pays")

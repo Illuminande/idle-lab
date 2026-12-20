@@ -16,8 +16,8 @@ const BAD := Color("#e58a70")
 
 const BAR_H := 92.0
 const NAV_H := 84.0
-const TRAY_H := 306.0
-const TRAY_CARDS := 100.0     # how far down the tray its cards start
+const TRAY_H := 334.0
+const TRAY_CARDS := 128.0     # how far down the tray its cards start
 const PANEL_H := 430.0
 const SELL_W := 132.0
 const FOOT := 38.0           # the strip at the bottom of a card: links are dragged out of it
@@ -131,7 +131,7 @@ func out_port(n: Dictionary) -> Vector2:
 
 
 func good_of(l: Dictionary) -> String:
-	return CARDS[lab.node_by_id(l.a).kind].out
+	return lab._good(l)
 
 
 func card_at(w: Vector2):
@@ -159,11 +159,16 @@ func port_at(p: Vector2) -> Dictionary:
 		return best
 	var tall := clampf(44.0 / zoom, FOOT, CARD.y * 0.35)   # easier to hit when zoomed out
 	if on:
-		return {"n": on, "out": true} if not Lab.is_shop(on.kind) and w.y > on.pos.y + CARD.y - tall else {}
+		return {"n": on, "out": true} if sends(on) and w.y > on.pos.y + CARD.y - tall else {}
 	for n in lab.nodes:
-		if not Lab.is_shop(n.kind) and Rect2(n.pos + Vector2(10, CARD.y), Vector2(CARD.x - 20, 30)).has_point(w):
+		if sends(n) and Rect2(n.pos + Vector2(10, CARD.y), Vector2(CARD.x - 20, 30)).has_point(w):
 			return {"n": n, "out": true}
 	return {}
+
+
+## Can links go out of this card?
+static func sends(n: Dictionary) -> bool:
+	return not Lab.is_shop(n.kind) and not Lab.is_hall(n.kind)
 
 
 func wire_at(p: Vector2):
@@ -254,15 +259,15 @@ func lay_wires() -> void:
 	todo.sort_custom(func(x, y): return far[x.id] < far[y.id] if far[x.id] != far[y.id] else x.id < y.id)
 	for l in todo:
 		curves.erase(l.id)
-		paths[l.id] = route(Rect2(lab.node_by_id(l.a).pos, CARD), Rect2(lab.node_by_id(l.b).pos, CARD), l.a)
+		paths[l.id] = route(Rect2(lab.node_by_id(l.a).pos, CARD), Rect2(lab.node_by_id(l.b).pos, CARD), l.a, l.get("g", ""))
 
 
 ## The best way from one card to another. `from` is the id of the card it leaves, or -1 for
-## a link still in the hand, which nothing gets in the way of.
-func route(a: Rect2, b: Rect2, from := -1) -> PackedVector2Array:
-	var best := [INF, PackedVector2Array()]
+## a link still in the hand, which nothing gets in the way of. `good` is set for a link out of a Storehouse.
+func route(a: Rect2, b: Rect2, from := -1, good := "") -> PackedVector2Array:
+	var best := [INF, PackedVector2Array(), 1.0]   # the last is how much cheaper a shared line can get
 	var walls := []      # cards that could be in the way
-	var others := []     # links that were here first: [corners, does it leave the same card]
+	var others := []     # links that were here first: [corners, does it leave the same card, its boxes]
 	if from >= 0:
 		var area := a.merge(b).grow(260)
 		for n in lab.nodes:
@@ -271,7 +276,15 @@ func route(a: Rect2, b: Rect2, from := -1) -> PackedVector2Array:
 				walls.append(r.grow(-3 if r == a or r == b else 8))
 		for l in lab.links:
 			if paths.has(l.id):
-				others.append([paths[l.id], l.a == from])
+				var rects := []
+				for j in range(1, paths[l.id].size()):
+					rects.append(Rect2(paths[l.id][j - 1], Vector2.ZERO).expand(paths[l.id][j]).grow(0.5))
+				var mine: bool = l.a == from and l.get("g", "") == good
+				if mine:
+					best[2] = 0.4
+				elif not rects.any(func(q): return area.intersects(q)):
+					continue
+				others.append([paths[l.id], mine, rects])
 	# straight, where the two face each other
 	var lo := maxf(a.position.x, b.position.x) + 16.0
 	var hi := minf(a.end.x, b.end.x) - 16.0
@@ -300,7 +313,7 @@ func route(a: Rect2, b: Rect2, from := -1) -> PackedVector2Array:
 			var p := _side(a, s, 0.0)
 			for e in [Vector2.UP, Vector2.LEFT, Vector2.RIGHT, Vector2.DOWN]:
 				var extra := (0.0 if s == Vector2.DOWN else 60.0 if s == Vector2.UP else 20.0) + (70.0 if e == Vector2.DOWN else 0.0)
-				for shift in [0.0, -24.0, 24.0] if b.size.x > 0.0 else [0.0]:
+				for shift in [0.0, -24.0, 24.0] if b.size.x > 0.0 and not hard else [0.0]:
 					_ways(p, s, _side(b, e, shift), e, xs, ys, extra + absf(shift) * 0.4, hard, best, walls, others)
 	return best[1]
 
@@ -344,12 +357,16 @@ func _ways(p: Vector2, s: Vector2, q: Vector2, e: Vector2, xs: Array, ys: Array,
 	var last := (ys if up_in else xs).filter(func(v): return clear.call(v, q, e))
 	first.sort_custom(func(u, v): return absf(u - (p.y if up_out else p.x)) < absf(v - (p.y if up_out else p.x)))
 	last.sort_custom(func(u, v): return absf(u - (q.y if up_in else q.x)) < absf(v - (q.y if up_in else q.x)))
-	for v in first.slice(0, 3):
-		for w in last.slice(0, 3):
+	var mids := (xs if up_out else ys).duplicate()   # the lanes nearest the two ends
+	var mid: float = (p.x + q.x) * 0.5 if up_out else (p.y + q.y) * 0.5
+	mids.sort_custom(func(u, v): return absf(u - mid) < absf(v - mid))
+	mids = mids.slice(0, 10)
+	for v in first.slice(0, 2):
+		for w in last.slice(0, 2):
 			if up_out != up_in:
 				_weigh([p, Vector2(p.x, v), Vector2(w, v), Vector2(w, q.y), q] if up_out else [p, Vector2(v, p.y), Vector2(v, w), Vector2(q.x, w), q], extra, best, walls, others)
 			else:
-				for m in xs if up_out else ys:
+				for m in mids:
 					_weigh([p, Vector2(p.x, v), Vector2(m, v), Vector2(m, w), Vector2(q.x, w), q] if up_out else [p, Vector2(v, p.y), Vector2(v, m), Vector2(w, m), Vector2(w, q.y), q], extra, best, walls, others)
 
 
@@ -359,14 +376,23 @@ func _weigh(w: Array, extra: float, best: Array, walls: Array, others: Array) ->
 	var bad := extra + 70.0 * (w.size() - 2)
 	for i in range(1, w.size()):
 		bad += absf(w[i].x - w[i - 1].x) + absf(w[i].y - w[i - 1].y)
+	if best[2] * bad >= best[0]:   # not even running along another link all the way would save it
+		return
 	var segs := []
 	for i in range(1, w.size()):
 		segs.append(Rect2(w[i - 1], Vector2.ZERO).expand(w[i]).grow(0.5))
+	var along := 0.0
+	for s: Rect2 in segs:
+		along += s.size.x + s.size.y
+		for r: Rect2 in walls:
+			if r.intersects(s):
+				bad += 2000.0
+	if bad - 0.6 * along >= best[0]:
+		return
 	for o in others:   # links out of the same card do well to run together, and badly side by side
 		if not o[1]:
 			continue
-		for j in range(1, o[0].size()):
-			var t := Rect2(o[0][j - 1], Vector2.ZERO).expand(o[0][j]).grow(0.5)
+		for t: Rect2 in o[2]:
 			for s in segs:
 				var on: Rect2 = s.intersection(t)
 				var near: Rect2 = s.grow(12.0).intersection(t)
@@ -376,20 +402,13 @@ func _weigh(w: Array, extra: float, best: Array, walls: Array, others: Array) ->
 					bad += 100.0
 	if bad >= best[0]:
 		return
-	for s in segs:
-		for r in walls:
-			if r.intersects(s):
-				bad += 2000.0
-		if bad >= best[0]:
-			return
 	for o in others:
 		if o[1]:
 			continue
 		var p: PackedVector2Array = o[0]
 		if (p[-1].distance_to(w[-1]) < 14.0 or p[-1].distance_to(w[0]) < 14.0 or p[0].distance_to(w[-1]) < 14.0):
 			bad += 90.0
-		for j in range(1, p.size()):
-			var t := Rect2(p[j - 1], Vector2.ZERO).expand(p[j]).grow(0.5)
+		for t: Rect2 in o[2]:
 			for s in segs:
 				var near: Rect2 = s.grow(6.0).intersection(t)
 				if near.has_area():
@@ -440,7 +459,7 @@ func arrows(pts: PackedVector2Array, from: float, gap: float, col: Color) -> voi
 
 ## The cards of the skill the tray is showing, in the order they open.
 func tray_kinds() -> Array:
-	return CARDS.keys().filter(func(k): return CARDS[k].skill == tray_skill and Lab.sold_as(k) == k)
+	return CARDS.keys().filter(func(k): return CARDS[k].skill == tray_skill and Lab.sold_as(k) == k and not Lab.is_hall(k))
 
 
 func tray_max() -> float:
@@ -451,6 +470,10 @@ func tray_kind(p: Vector2) -> String:
 	var i := floori((p.x - 16 + tray_x) / (CARD.x + 12))
 	var ks := tray_kinds()
 	return ks[i] if p.x < vs.x - SELL_W and i >= 0 and i < ks.size() else ""
+
+
+func missing(_need: Dictionary, _coins := 0.0) -> String:   # main.gd has the words
+	return ""
 
 
 func sell_box() -> Rect2:
@@ -570,9 +593,10 @@ func _lift(k: String) -> void:
 	if k == "":
 		return
 	if not lab.open(k):
-		say("%s opens at %s level %d." % [CARDS[k].name, Lab.SKILLS[CARDS[k].skill].name, CARDS[k].lv], TEXT)
-	elif lab.credits < lab.cost(k):
-		say("%s costs %s. You have %s." % [CARDS[k].name, fmt(lab.cost(k)), fmt(floorf(lab.credits))], BAD)
+		say("%s opens at Town Hall level %d." % [CARDS[k].name, CARDS[k].hall], TEXT)
+	elif lab.credits < lab.cost(k) or not lab.has_goods(lab.goods_for(k)):
+		tray_tip = k
+		say("You need %s for that." % missing(lab.goods_for(k), lab.cost(k)), BAD)
 	else:
 		mode = "new"
 		held_kind = k
@@ -595,7 +619,10 @@ func _release(p: Vector2) -> void:
 				_choose(held)
 			elif sell_box().has_point(p):
 				held.pos = held_from
-				say("Sold for %s." % fmt(lab.sell(held)), GOLD)
+				if Lab.is_hall(held.kind):
+					say("The Town Hall stays.", TEXT)
+				else:
+					say("Sold for %s coins%s." % [fmt(lab.sell(held)), " and goods" if not held.goods.is_empty() else ""], GOLD)
 			elif p.y >= low():
 				held.pos = held_from
 			else:

@@ -83,6 +83,20 @@ SHOPS = [("market", "Market", "uplink", 1, 1, 1.0), ("pedlar", "Pedlar", "cart",
  ("harbour", "Harbour", "anchor", 46, 1, 2.0), ("palace", "Royal Court", "guildhall", 62, 1, 2.5), ("emperor", "Emperor", "throne", 80, 1, 3.5)]
 
 
+# What a card is built and upgraded with: one thing to build from, and one that goes with its
+# trade. The latest of each that the Town Hall opened before the card itself.
+WALLS = ["planks", "stone", "marble"]
+TRADE = {"M": ["copper", "iron", "tools", "steel", "silver", "gold", "clock", "star"],
+ "S": ["copper", "iron", "tools", "steel", "silver", "gold", "clock", "star"],
+ "W": ["copper", "iron", "cloth", "leather", "bow", "chair", "wagon", "gold", "ring", "lute", "crown", "star"],
+ "F": ["copper", "pot", "cloth", "leather", "barrel", "chair", "salve", "wine", "robe", "banquet"],
+ "H": ["copper", "pot", "cloth", "barrel", "pearl", "chart", "boat", "carving", "galleon"],
+ "T": ["copper", "pot", "paper", "barrel", "statue", "wagon", "ring", "crown"]}
+
+
+def band(lv): return 1 if lv == 1 else 2 + (lv - 2) // 4
+
+
 def num(v, up=False):
     if v < 10: return float(round(v))
     e = 10 ** (math.floor(math.log10(v)) - 1)
@@ -94,6 +108,16 @@ def buy(lv):   # how many seconds of its own work a card costs
 
 
 price, cards, order = {}, [], []
+bands = sorted({band(c[4]) for c in CARDS} | {band(c[3]) for c in SHOPS})
+hall = lambda lv: bands.index(band(lv)) + 1   # the Town Hall level that opens it
+made_at = {c[7]: hall(c[4]) for c in CARDS}
+
+
+def mats(sk, lv):
+    can = lambda g: made_at[g] < hall(lv) or hall(lv) == 1 == made_at[g]
+    return "[%s]" % ", ".join('"%s"' % [g for g in chain if can(g)][-1] for chain in (WALLS, TRADE[sk]))
+
+
 for c in CARDS:
     id_, name, icon, sk, lv, rate, take, out, label, col = c
     assert all(g in price for g in take), (id_, take)
@@ -101,12 +125,14 @@ for c in CARDS:
     price[out] = max(num(G ** (lv - 1) / rate), num(need * 1.5) if take else 1.0)
     cost = num(price[out] * rate * buy(lv)) if lv > 1 else {"copper_mine": 15, "forest": 30, "farm": 30, "pond": 30, "carpenter": 60, "mill": 60, "smelter": 40}[id_]
     order.append('\t"%s": ["%s", %s, "%s"],' % (out, label, price[out], col))
-    cards.append((list("MWSFHT").index(sk), lv, '\t"%s": {"name": "%s", "icon": "%s", "skill": "%s", "lv": %d, "cost": %s, "rate": %s, "in": {%s}, "out": "%s"},'
-        % (id_, name, icon, SKILL[sk], lv, float(cost), float(rate), ", ".join('"%s": %d' % i for i in take.items()), out)))
+    cards.append((list("MWSFHT").index(sk), lv, '\t"%s": {"name": "%s", "icon": "%s", "skill": "%s", "lv": %d, "hall": %d, "cost": %s, "mats": %s, "rate": %s, "in": {%s}, "out": "%s"},'
+        % (id_, name, icon, SKILL[sk], lv, hall(lv), float(cost), mats(sk, lv), float(rate), ", ".join('"%s": %d' % i for i in take.items()), out)))
 for id_, name, icon, lv, rate, pay in SHOPS:
     worth = num(10 * G ** (lv - 1))
-    cards.append((5, lv, '\t"%s": {"name": "%s", "icon": "%s", "skill": "uploading", "lv": %d, "cost": %s, "rate": %s, "in": {}, "out": "", "pay": %s, "worth": %s},'
-        % (id_, name, icon, lv, 60.0 if lv == 1 else num(worth / 4 * buy(lv)), float(rate), pay, worth)))
+    cards.append((5, lv, '\t"%s": {"name": "%s", "icon": "%s", "skill": "uploading", "lv": %d, "hall": %d, "cost": %s, "mats": %s, "rate": %s, "in": {}, "out": "", "pay": %s, "worth": %s},'
+        % (id_, name, icon, lv, hall(lv), 60.0 if lv == 1 else num(worth / 4 * buy(lv)), mats("T", lv), float(rate), pay, worth)))
+cards.append((5, 0, '\t"store": {"name": "Storehouse", "icon": "brewhouse", "skill": "uploading", "lv": 1, "hall": 1, "cost": 50.0, "mats": ["planks", "copper"], "rate": 1.0, "in": {}, "out": ""},'))
+cards.append((6, 0, '\t"hall": {"name": "Town Hall", "icon": "guildhall", "skill": "uploading", "lv": 1, "hall": 99, "cost": 0.0, "mats": [], "rate": 1.0, "in": {}, "out": ""},'))
 cards.sort(key=lambda c: c[:2])
 p = "scripts/data.gd"
 s = open(p, encoding="utf8").read()
