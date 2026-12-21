@@ -81,6 +81,7 @@ var rng := RandomNumberGenerator.new()
 # worked out by solve()
 var run := {}            # card id -> goods a second made (or sold)
 var full := {}           # card id -> the most it could do
+var hall_on := false     # the Town Hall is taking goods from the pile
 var for_sale := {}       # goods the player wants sold straight from the pile
 var sold := {}           # link from a Storehouse to a shop -> good -> how many a second it sells
 var _wl := []
@@ -159,8 +160,35 @@ func open(kind: String) -> bool:
 	return hall >= CARDS[kind].hall
 
 
+## What the Town Hall still needs from the pile to finish this level: good -> how many.
+func hall_left() -> Dictionary:
+	var out := {}
+	for l in links:
+		if l.has("g") and is_hall(_by_id[l.b].kind) and hall_takes().has(l.g):
+			out[l.g] = hall_takes()[l.g] * (hall_time() - hall_work)
+	return out
+
+
+## It leaves the pile alone until there is enough to finish the level.
+func hall_waits() -> bool:
+	return not hall_on and not hall_left().is_empty()
+
+
+## Starts on the pile once it holds enough, and stops if much of that is spent on something else.
+func _check_hall() -> void:
+	var left := hall_left()
+	var was := hall_on
+	if hall_on:
+		hall_on = not left.is_empty() and left.keys().all(func(g): return stock.get(g, 0.0) >= left[g] * 0.9 - hall_takes()[g] * 60.0)
+	else:
+		hall_on = not left.is_empty() and left.keys().all(func(g): return stock.get(g, 0.0) >= left[g] - 0.01)
+	if hall_on != was:
+		dirty = true
+
+
 func _grow_hall() -> void:
 	hall += 1
+	hall_on = false
 	hall_work = 0.0
 	var fresh := []
 	var ores := []
@@ -491,7 +519,9 @@ static var _paces := {}
 ## Each round asks back up the wires, then sends goods down them. Cards and wires are
 ## numbered first: this runs on every change, so it has to be quick on a phone.
 func solve() -> void:
+	_check_hall()
 	dirty = false
+	var waits := hall_waits()
 	if _rank.is_empty():
 		for g in ITEMS:
 			_rank[g] = _rank.size() * 2
@@ -611,6 +641,8 @@ func solve() -> void:
 					sum += flow[w]
 				for w in ins[i][g]:
 					asks[w] = most * flow[w] / sum if sum > most else most - sum + flow[w]
+					if waits and last[w] == 2 and _wl[w].pile:
+						asks[w] = 0.0
 		for i in count_:
 			if shop[i] or store[i]:
 				continue
@@ -806,7 +838,7 @@ func _find_limits(order: Array, ins: Array, outs: Array, at: Dictionary, flow: P
 			elif not wants[i]:
 				flags[n.id] = ["out", "shop full", ""]
 			continue
-		wants[i] = is_hall(n.kind)
+		wants[i] = is_hall(n.kind) and not hall_waits()
 		for w in outs[i]:
 			var b: int = at[_wl[w].l.b]
 			var to: Dictionary = order[b]
@@ -818,6 +850,8 @@ func _find_limits(order: Array, ins: Array, outs: Array, at: Dictionary, flow: P
 		for g in want.size():
 			if ins[i][g].is_empty() and not flags.has(n.id):
 				flags[n.id] = ["in", "no " + ("ore" if is_forge(n.kind) and ORES.has(want[g]) else ITEMS[want[g]][0]), want[g]]
+		if is_hall(n.kind) and hall_waits() and not flags.has(n.id):
+			flags[n.id] = ["out", "saving up", ""]
 		if flags.has(n.id):
 			continue
 		if outs[i].is_empty() and not is_hall(n.kind):
@@ -882,6 +916,12 @@ func state(n: Dictionary) -> String:
 		return "Stopped. Link a card that makes %s." % ("ore" if is_forge(n.kind) and ORES.has(f[2]) else ITEMS[f[2]][0])
 	if not is_hall(n.kind) and not links.any(func(l): return l.a == n.id):
 		return "Stopped. Its %s have nowhere to go: link it to a card that uses them, a Storehouse or a shop." % ITEMS[CARDS[n.kind].out][0] if ITEMS[CARDS[n.kind].out][0].ends_with("s") else "Stopped. Its %s has nowhere to go: link it to a card that uses it, a Storehouse or a shop." % ITEMS[CARDS[n.kind].out][0]
+	if is_hall(n.kind) and hall_waits() and (f.is_empty() or f[0] == "out"):
+		var left := hall_left()
+		var big: Array = left.keys().filter(func(g): return left[g] > holds() + 0.01)
+		if not big.is_empty():
+			return "Waiting. It needs more %s than your Storehouse can hold: upgrade the Storehouse, or link a card straight to the Town Hall." % ITEMS[big[0]][0]
+		return "Waiting. It starts once your Storehouse has all it needs for this level."
 	if is_hall(n.kind) and busy(n) >= FLAT_OUT:
 		return "It gets all it needs."
 	if busy(n) >= FLAT_OUT:
@@ -915,7 +955,7 @@ func step(dt: float) -> void:
 				events.append({"k": "built", "id": n.id})
 		if is_hall(n.kind) and hall <= HALL.size():
 			hall_work += run.get(n.id, 0.0) * dt
-			if hall_work >= hall_time() - 0.001:
+			if hall_work >= hall_time() - 0.05:
 				_grow_hall()
 	var most := holds()
 	for g in ITEMS:
@@ -926,6 +966,7 @@ func step(dt: float) -> void:
 		stock[g] = clampf(was + gain * dt, 0.0, maxf(most, was))
 		if (stock[g] >= most - 0.001) != (was >= most - 0.001) or (stock[g] <= 0.001) != (was <= 0.001):
 			dirty = true   # full or empty now: goods run differently
+	_check_hall()
 	_look_for_relic(dt)
 
 
@@ -1054,7 +1095,7 @@ func tidy() -> void:
 
 func to_dict() -> Dictionary:
 	var ns := nodes.map(func(n): return {"id": n.id, "kind": n.kind, "x": n.pos.x, "y": n.pos.y, "tier": n.tier, "made": n.made, "left": n.left, "paid": n.paid, "goods": n.goods})
-	return {"v": 10, "nodes": ns, "links": links.duplicate(true), "stock": stock.duplicate(), "for_sale": for_sale.keys(), "hall": hall, "hall_work": hall_work, "relics": relics.keys(),
+	return {"v": 10, "nodes": ns, "links": links.duplicate(true), "stock": stock.duplicate(), "for_sale": for_sale.keys(), "hall": hall, "hall_work": hall_work, "hall_on": hall_on, "relics": relics.keys(),
 		"credits": credits, "played": played, "guide": guide, "next_id": _next}
 
 
@@ -1068,6 +1109,7 @@ func from_dict(d: Dictionary) -> void:
 	guide = int(d.get("guide", -1)) if v >= 10 else -1
 	hall = int(d.get("hall", 1))
 	hall_work = float(d.get("hall_work", 0.0))
+	hall_on = bool(d.get("hall_on", false))
 	for g in d.get("stock", {}):
 		if ITEMS.has(g):
 			stock[g] = float(d.stock[g])

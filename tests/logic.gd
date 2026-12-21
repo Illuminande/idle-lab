@@ -304,5 +304,42 @@ func _init() -> void:
 	q2.from_dict(JSON.parse_string(JSON.stringify(q.to_dict(), "", true, true)))
 	q2.solve()
 	check(q2.links.any(func(l): return l.has("sell")) and near(q2.rate, q.rate) and q2.for_sale.has("stone"), "the selling link and goods for sale are saved")
+	# the Town Hall leaves the pile alone until it holds enough for the whole level
+	var town := Lab.new()
+	var towns: Dictionary = town.add("store", Vector2.ZERO)
+	var townh: Dictionary = town.add("hall", Vector2.ZERO)
+	town.link(towns, townh)
+	town.link(towns, townh)
+	town.stock = {"planks": 200.0, "copper": 71.0}
+	town.advance(600.0)
+	check(town.hall_waits() and town.stock.planks == 200.0 and town.stock.copper == 71.0 and town.hall_work == 0.0 and town.state(townh).begins_with("Waiting"), "the Town Hall waits while the pile is short: " + town.state(townh))
+	town.stock.copper = 72.0
+	town.dirty = true
+	town.advance(60.0)
+	check(near(town.stock.planks, 176.0) and near(town.hall_work, 60.0), "and starts once there is enough")
+	var town2 := Lab.new()
+	town2.from_dict(JSON.parse_string(JSON.stringify(town.to_dict(), "", true, true)))
+	town2.advance(130.0)
+	check(town2.hall == 2 and near(town2.stock.planks, 128.0) and town2.stock.copper < 0.1, "and finishes the level, from a save too: %s" % [town2.stock])
+	town.stock.copper = 0.0   # spent on something else
+	town.dirty = true
+	town.advance(60.0)
+	check(town.hall == 1 and near(town.stock.planks, 176.0), "it stops when its goods are spent")
+	var townc: Dictionary = town.add("smelter", Vector2.ZERO)
+	var townm: Dictionary = town.add("copper_mine", Vector2.ZERO)
+	town.link(townm, townc)
+	town.link(townc, townh)
+	town.advance(60.0)
+	check(town.hall_waits() and near(town.stock.planks, 176.0), "a card linked straight to it doesn't start the pile early")
+	town.link(townc, towns)
+	town.advance(3600.0)
+	check(town.hall == 2, "and once enough has piled up it goes on by itself")
+	town.hall = 3
+	town.hall_work = 0.0
+	town.links.clear()
+	for towni in 3:
+		town.link(towns, townh)
+	town.solve()
+	check(town.state(townh).contains("upgrade the Storehouse"), "says when the Storehouse is too small")
 	print("DONE fails=", fails)
 	quit(fails)

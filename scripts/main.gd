@@ -478,7 +478,12 @@ func card_rows(kind: String, flag: Array, n: Dictionary, open_forge: bool) -> Ar
 		if rows.is_empty():
 			rows.append(["", "keeps any goods", "", DIM])
 	elif Lab.is_hall(kind):
+		var left: Dictionary = lab.hall_left() if not n.is_empty() and lab.hall_waits() else {}
 		for g in lab.hall_takes() if not n.is_empty() else []:
+			if left.has(g):   # saving up: what the pile has of what the level takes
+				var have: float = lab.stock.get(g, 0.0)
+				rows.append([g, "", "%s/%s" % [fmt(floorf(have)), fmt(ceilf(left[g]))], TEXT if have >= left[g] - 0.01 else BAD])
+				continue
 			var short: bool = not lab.has_input(n, g) or (lab.gets(n, g) < lab.needs(n, g) * Lab.FLAT_OUT)
 			rows.append([g, "", "%s/%s" % [fmt(roundf(lab.gets(n, g) * 60)), fmt(roundf(lab.needs(n, g) * 60))], BAD if short else TEXT])
 	elif open_forge:
@@ -594,7 +599,7 @@ func foot_line(n: Dictionary) -> String:
 		if lab.hall_takes().is_empty():
 			return "level %d" % lab.hall
 		var speed: float = lab.run.get(n.id, 0.0)
-		return span((lab.hall_time() - lab.hall_work) / speed) if speed > 0.001 else "no goods"
+		return span((lab.hall_time() - lab.hall_work) / speed) if speed > 0.001 else "waiting" if lab.hall_waits() else "no goods"
 	return "%s/min" % fmt(lab.run.get(n.id, 0.0) * 60.0)
 
 
@@ -858,12 +863,16 @@ func _panel() -> void:
 	for t in fold(what, 21, vs.x - 192):
 		lines.append([t, TEXT])
 	if not (Lab.is_forge(n.kind) and lab.ore_of(n) == ""):
+		var left: Dictionary = lab.hall_left() if Lab.is_hall(n.kind) and lab.hall_waits() else {}
 		for g in lab.takes(n):
 			var good: String = ITEMS[g][0].left(1).to_upper() + ITEMS[g][0].substr(1)
 			var got: String = fmt(roundf(lab.gets(n, g) * 60))
 			var need: String = fmt(roundf(lab.needs(n, g) * 60))
 			if not lab.has_input(n, g):
 				lines.append(["%s: not linked, needs %s/min" % [good, need], BAD])
+			elif left.has(g):
+				var have: float = lab.stock.get(g, 0.0)
+				lines.append(["%s: %s of %s stored" % [good, fmt(floorf(have)), fmt(ceilf(left[g]))], DIM if have >= left[g] - 0.01 else BAD])
 			elif lab.busy(n) >= Lab.FLAT_OUT:
 				lines.append(["%s: gets the %s/min it needs" % [good, need], DIM])
 			elif g in lab.shorts.get(n.id, []):
@@ -914,7 +923,7 @@ func _hall_foot(r: Rect2, n: Dictionary) -> void:
 	draw_rect(Rect2(r.position + Vector2(14, 14), Vector2(r.size.x - 28, 10)), BG)
 	draw_rect(Rect2(r.position + Vector2(14, 14), Vector2((r.size.x - 28) * foot_fill(n), 10)), GOLD)
 	var speed: float = lab.run.get(n.id, 0.0)
-	text(r.position + Vector2(14, 56), "Level %d in %s" % [lab.hall + 1, span((lab.hall_time() - lab.hall_work) / speed)] if speed > 0.001 else "Level %d, once it gets its goods" % (lab.hall + 1), 26, TEXT, 0, r.size.x - 28, true)
+	text(r.position + Vector2(14, 56), "Level %d in %s" % [lab.hall + 1, span((lab.hall_time() - lab.hall_work) / speed)] if speed > 0.001 else "Level %d, once your storage is ready" % (lab.hall + 1) if lab.hall_waits() else "Level %d, once it gets its goods" % (lab.hall + 1), 26, TEXT, 0, r.size.x - 28, true)
 	text(r.position + Vector2(14, 86), " ".join(hall_news(lab.hall + 1)) if lab.hall < Lab.HALL.size() else "The last level", 20, DIM, 0, r.size.x - 28)
 
 
