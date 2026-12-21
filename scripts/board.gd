@@ -306,7 +306,8 @@ func route(a: Rect2, b: Rect2, from := -1, good := "") -> PackedVector2Array:
 			for i in range(1, o[0].size() - 1):
 				xs.append(o[0][i].x)
 				ys.append(o[0][i].y)
-	for hard in [false, true]:
+	for step in 3:   # simple ways first; more lanes only while it still runs behind a card
+		var hard := step > 0
 		if hard and best[0] < 2000.0:
 			break
 		for s in [Vector2.DOWN, Vector2.RIGHT, Vector2.LEFT, Vector2.UP]:
@@ -314,7 +315,7 @@ func route(a: Rect2, b: Rect2, from := -1, good := "") -> PackedVector2Array:
 			for e in [Vector2.UP, Vector2.LEFT, Vector2.RIGHT, Vector2.DOWN]:
 				var extra := (0.0 if s == Vector2.DOWN else 60.0 if s == Vector2.UP else 20.0) + (70.0 if e == Vector2.DOWN else 0.0)
 				for shift in [0.0, -24.0, 24.0] if b.size.x > 0.0 and not hard else [0.0]:
-					_ways(p, s, _side(b, e, shift), e, xs, ys, extra + absf(shift) * 0.4, hard, best, walls, others)
+					_ways(p, s, _side(b, e, shift), e, xs, ys, extra + absf(shift) * 0.4, step, best, walls, others)
 	return best[1]
 
 
@@ -338,7 +339,8 @@ static func _lanes(a: Rect2, b: Rect2, walls: Array, axis: int) -> Array:
 
 
 ## Tries every way from p, leaving along s, to q, going in on side e.
-func _ways(p: Vector2, s: Vector2, q: Vector2, e: Vector2, xs: Array, ys: Array, extra: float, hard: bool, best: Array, walls: Array, others: Array) -> void:
+func _ways(p: Vector2, s: Vector2, q: Vector2, e: Vector2, xs: Array, ys: Array, extra: float, step: int, best: Array, walls: Array, others: Array) -> void:
+	var hard := step > 0
 	var up_out := s.x == 0.0
 	var up_in := e.x == 0.0
 	var clear := func(v: float, at: Vector2, way: Vector2) -> bool:   # this lane is out in front of that side
@@ -360,9 +362,10 @@ func _ways(p: Vector2, s: Vector2, q: Vector2, e: Vector2, xs: Array, ys: Array,
 	var mids := (xs if up_out else ys).duplicate()   # the lanes nearest the two ends
 	var mid: float = (p.x + q.x) * 0.5 if up_out else (p.y + q.y) * 0.5
 	mids.sort_custom(func(u, v): return absf(u - mid) < absf(v - mid))
-	mids = mids.slice(0, 10)
-	for v in first.slice(0, 2):
-		for w in last.slice(0, 2):
+	mids = mids.slice(0, 10 if step < 2 else 24)
+	var ends := 2 if step < 2 else 5
+	for v in first.slice(0, ends):
+		for w in last.slice(0, ends):
 			if up_out != up_in:
 				_weigh([p, Vector2(p.x, v), Vector2(w, v), Vector2(w, q.y), q] if up_out else [p, Vector2(v, p.y), Vector2(v, w), Vector2(q.x, w), q], extra, best, walls, others)
 			else:

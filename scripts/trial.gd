@@ -6,7 +6,7 @@ const WIRES := [["copper_mine", "smelter"], ["smelter", "market"], ["forest", "k
 	["iron_smelter", "smithy"], ["carpenter", "smithy"], ["smithy", "merchant"], ["quarry", "mason"], ["smithy", "mason"],
 	["mason", "merchant"], ["carpenter", "cooper"], ["iron_smelter", "cooper"], ["cooper", "brewery"], ["farm", "brewery"], ["brewery", "merchant"],
 	["pond", "smokehouse"], ["kiln", "smokehouse"], ["smokehouse", "market"],
-	["smelter", "store"], ["carpenter", "store"], ["quarry", "store"], ["iron_smelter", "store"], ["bakery", "store"], ["smithy", "store"], ["smithy", "hall"], ["pasture", "hall"], ["farm", "pasture"]]
+	["smelter", "store"], ["carpenter", "store"], ["quarry", "store"], ["iron_smelter", "store"], ["bakery", "store"], ["smithy", "store"], ["smithy", "hall"], ["pasture", "hall"], ["farm", "pasture"], ["store", "market"]]
 
 
 static func board() -> Lab:
@@ -23,6 +23,9 @@ static func board() -> Lab:
 	lab.credits = 2.0e6
 	lab.hall_work = 9000.0
 	made.store.tier = 5
+	var more: Dictionary = lab.add("store", Vector2.ZERO)   # a second one adds room to the same pile
+	more.tier = 2
+	lab.link(made.mason, more)
 	lab.stock = {"planks": 2400.0, "copper": 1900.0, "stone": 2100.0, "iron": 640.0, "bread": 380.0, "tools": 150.0}
 	for r in ["nail", "acorn", "prism"]:
 		lab.relics[r] = true

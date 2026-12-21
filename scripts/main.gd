@@ -439,8 +439,9 @@ func sales(n: Dictionary) -> Array:
 	var sum := {}
 	for l in lab.links:
 		if l.b == n.id:
-			var g := good_of(l)
-			sum[g] = sum.get(g, 0.0) + lab.carry.get(l.id, 0.0) * ITEMS[g][1] * CARDS[n.kind].pay * (1.0 + lab.fx("pay"))
+			var each: Dictionary = lab.sold.get(l.id, {}) if l.has("sell") else {good_of(l): lab.carry.get(l.id, 0.0)}
+			for g in each:
+				sum[g] = sum.get(g, 0.0) + each[g] * ITEMS[g][1] * CARDS[n.kind].pay * (1.0 + lab.fx("pay"))
 	var out := sum.keys().map(func(g): return [g, sum[g]])
 	out.sort_custom(func(x, y): return x[1] > y[1])
 	return out
@@ -572,7 +573,7 @@ func foot_word(kind: String, open_forge: bool, n: Dictionary) -> String:
 	if Lab.is_shop(kind):
 		return "coins"
 	if Lab.is_store(kind):
-		return "room for each"
+		return "room, all stores" if lab.nodes.filter(func(m): return Lab.is_store(m.kind)).size() > 1 else "room for each"
 	if Lab.is_hall(kind):
 		return "to level %d" % (lab.hall + 1) if not lab.hall_takes().is_empty() else "finished"
 	return "bars" if open_forge else ITEMS[CARDS[kind].out][0]
@@ -583,7 +584,7 @@ func foot_line(n: Dictionary) -> String:
 	if Lab.is_shop(n.kind):
 		return "+%s/s" % fmt(earns(n))
 	if Lab.is_store(n.kind):
-		return fmt(Lab.holds_at(n.tier))
+		return fmt(lab.holds())
 	if Lab.is_hall(n.kind):
 		if lab.hall_takes().is_empty():
 			return "level %d" % lab.hall
@@ -646,7 +647,7 @@ func _board() -> void:
 		var pts: PackedVector2Array = paths.get(l.id, PackedVector2Array())
 		if pts.size() < 2:
 			continue
-		var col := Color(ITEMS[good_of(l)][2])
+		var col := Color(ITEMS[good_of(l)][2]) if good_of(l) != "" else GOLD
 		var flow: float = lab.carry.get(l.id, 0.0)
 		if picked == l.id:
 			draw_polyline(curves.get(l.id, pts), TEXT, 11.0, true)
@@ -781,7 +782,7 @@ static func recipe(kind: String) -> String:
 	if c.has("pay"):
 		return "Sells any goods, the most valuable first%s." % ("" if c.pay == 1.0 else ", for %s times the normal price" % c.pay)
 	if kind == "store":
-		return "Keeps what you make. You build and upgrade with it."
+		return "Keeps what you make, to build and upgrade with. All Storehouses share one pile. Link one to a Market to sell what doesn't fit."
 	if kind == "hall":
 		return "Grows while it gets these goods. Each level opens cards, and makes every card 8% faster."
 	if c["in"].is_empty():
@@ -886,7 +887,7 @@ func _panel() -> void:
 		box(up, GOLD if can else FACE)
 		text(up.position + Vector2(10, 34), "Upgrade to size %d" % (n.tier + 1), 26, BG if can else DIM, 1, up.size.x - 20, true)
 		bill(up.position + Vector2(14, 63), up.size.x - 20, need, 20, can)
-		var gain := "Holds %s of each" % fmt(Lab.holds_at(n.tier + 1)) if Lab.is_store(n.kind) else "%s 50%% more" % ["Sells" if Lab.is_shop(n.kind) else "Makes"]
+		var gain := "Room grows to %s" % fmt(lab.holds() - Lab.holds_at(n.tier) + Lab.holds_at(n.tier + 1)) if Lab.is_store(n.kind) else "%s 50%% more" % ["Sells" if Lab.is_shop(n.kind) else "Makes"]
 		text(up.position + Vector2(10, 90), "%s. Takes %s" % [gain, span(lab.time_to_build(n.tier))] if can else until(need), 20, BG if can else DIM, 1, up.size.x - 20)
 		button(up, "up")
 	else:

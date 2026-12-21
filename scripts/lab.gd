@@ -81,6 +81,8 @@ var rng := RandomNumberGenerator.new()
 # worked out by solve()
 var run := {}            # card id -> goods a second made (or sold)
 var full := {}           # card id -> the most it could do
+var sold := {}           # link from a Storehouse to a shop -> good -> how many a second it sells
+var _wl := []
 var flags := {}          # card id -> ["in" or "out", a few words, the good, gets, needs], when something holds it back
 var shorts := {}         # card id -> every good it can't get more of
 var carry := {}          # wire id -> goods a second
@@ -396,6 +398,10 @@ func cant_link(a: Dictionary, b: Dictionary) -> String:
 	if a.id == b.id or is_shop(a.kind) or is_hall(a.kind):
 		return "That can't go there."
 	if is_store(a.kind):
+		if is_store(b.kind):
+			return "All Storehouses already share one pile. Another Storehouse just adds room."
+		if is_shop(b.kind):
+			return "Already linked." if links.any(func(l): return l.a == a.id and l.b == b.id) else ""
 		if is_sink(b.kind):
 			return "That can't go there."
 		if takes(b).is_empty():
@@ -435,7 +441,9 @@ func link(a: Dictionary, b: Dictionary):
 	if is_forge(b.kind) and ORES.has(out) and ORES[out] != b.kind:
 		_turn_forge(b, ORES[out])
 	var l := {"id": _next, "a": a.id, "b": b.id}
-	if is_store(a.kind):
+	if is_store(a.kind) and is_shop(b.kind):
+		l.sell = true
+	elif is_store(a.kind):
 		l.g = out
 	_next += 1
 	links.append(l)
@@ -488,11 +496,22 @@ func solve() -> void:
 			_rank[g] = _rank.size() * 2
 		_rank[""] = 9999
 	var order := nodes.duplicate()
-	var piles := {}     # good -> the pile as a source, for links out of a Storehouse
+	var kept_goods := {}
 	for l in links:
-		if l.has("g") and not piles.has(l.g):
-			piles[l.g] = {"id": "pile " + l.g, "kind": "pile", "good": l.g}
-			order.append(piles[l.g])
+		if is_store(_by_id[l.b].kind):
+			kept_goods[_good(l)] = true
+	_wl.clear()         # the wires: a link from a Storehouse to a shop is one for each good it keeps
+	for l in links:
+		if l.has("sell"):
+			for g in kept_goods:
+				_wl.append({"l": l, "g": g, "pile": true, "sell": true})
+		else:
+			_wl.append({"l": l, "g": _good(l), "pile": l.has("g"), "sell": false})
+	var piles := {}     # good -> the pile as a source, for links out of a Storehouse
+	for e in _wl:
+		if e.pile and not piles.has(e.g):
+			piles[e.g] = {"id": "pile " + e.g, "kind": "pile", "good": e.g}
+			order.append(piles[e.g])
 	var places := {}
 	for n in order:
 		places[n.id] = _rank[n.good] + 1 if n.kind == "pile" else _rank[CARDS[n.kind].out]
@@ -519,16 +538,18 @@ func solve() -> void:
 		var want: Dictionary = {} if pile or shop[i] or store[i] else takes(n)
 		ins.append([[]] if shop[i] or store[i] else want.keys().map(func(_g): return []))
 		need.append(PackedFloat64Array(want.values()))
-	var wires := links.size()
+	var wires := _wl.size()
+	var sellw := PackedByteArray()   # 1 for wires that sell what the pile has no room for
 	var price := PackedFloat64Array()
 	var good_on := []
 	var last := PackedByteArray()      # 1 for wires to shops and Storehouses: cards come before them. 2 for the Town Hall
 	var kept := {}      # good -> the wires that bring it to the pile
 	for w in wires:
-		var l: Dictionary = links[w]
-		var good := _good(l)
-		var a: int = at["pile " + good] if l.has("g") else at[l.a]
+		var l: Dictionary = _wl[w].l
+		var good: String = _wl[w].g
+		var a: int = at["pile " + good] if _wl[w].pile else at[l.a]
 		var b: int = at[l.b]
+		sellw.append(1 if _wl[w].sell else 0)
 		good_on.append(good)
 		price.append(ITEMS[good][1])
 		last.append(1 if shop[b] or store[b] else 2 if order[b].kind == "hall" else 0)
@@ -573,7 +594,7 @@ func solve() -> void:
 			if shop[i]:
 				var room := cap[i]
 				for w in ins[i][0]:   # the dearest goods go first
-					asks[w] = maxf(0.0, room)
+					asks[w] = maxf(0.0, room) if sellw[w] == 0 or stuffed[good_on[w]] else 0.0
 					room -= flow[w]
 				continue
 			var want := 0.0
@@ -611,6 +632,17 @@ func solve() -> void:
 				limit[i][g] = lim
 			if not outs[i].is_empty():
 				_share(can, outs[i], asks, flow, last)
+			if order[i].kind == "pile" and Array(outs[i]).any(func(w): return sellw[w] == 1):
+				var spare := 0.0   # only what comes in and nobody else takes is sold
+				for w in kept.get(order[i].good, []):
+					spare += flow[w]
+				for w in outs[i]:
+					if sellw[w] == 0:
+						spare -= flow[w]
+				for w in outs[i]:
+					if sellw[w] == 1:
+						flow[w] = clampf(flow[w], 0.0, maxf(spare, 0.0))
+						spare -= flow[w]
 	# last, from the shops back: every wire carries just what its card uses
 	carry.clear()
 	run.clear()
@@ -654,8 +686,12 @@ func solve() -> void:
 			var trim: float = minf(1.0, sent * need[i][g] / sum) if sum > 0.0 else 0.0
 			for w in ins[i][g]:
 				flow[w] *= trim
+	sold.clear()
 	for w in wires:
-		carry[links[w].id] = flow[w]
+		var id: int = _wl[w].l.id
+		carry[id] = carry.get(id, 0.0) + flow[w]
+		if sellw[w] == 1 and flow[w] > 1e-9:
+			sold.get_or_add(id, {})[good_on[w]] = flow[w]
 	_find_limits(order, ins, outs, at, flow, last)
 
 
@@ -698,7 +734,18 @@ static func _share(amount: float, out: PackedInt32Array, asks: PackedFloat64Arra
 
 
 func _good(l: Dictionary) -> String:
+	if l.has("sell"):   # the good it sells most of now, or "" when it sells nothing
+		var most := ""
+		for g in sold.get(l.id, {}):
+			if most == "" or sold[l.id][g] > sold[l.id][most]:
+				most = g
+		return most
 	return l.g if l.has("g") else CARDS[_by_id[l.a].kind].out
+
+
+## A Storehouse is linked to a shop that can sell more.
+func _selling() -> bool:
+	return links.any(func(l): return l.has("sell") and busy(_by_id[l.b]) < FLAT_OUT)
 
 
 ## What holds each card back, followed along the wires to the card that really does it:
@@ -709,7 +756,7 @@ func _find_limits(order: Array, ins: Array, outs: Array, at: Dictionary, flow: P
 	var can := []       # card -> it could make more if somebody took it
 	var tight := []     # card -> the goods it can't get more of
 	var more := func(w: int) -> bool:   # would this wire bring more if its card took more?
-		var a: int = at["pile " + links[w].g] if links[w].has("g") else at[links[w].a]
+		var a: int = at["pile " + _wl[w].g] if _wl[w].pile else at[_wl[w].l.a]
 		if can[a]:
 			return true
 		var sum := 0.0
@@ -750,10 +797,10 @@ func _find_limits(order: Array, ins: Array, outs: Array, at: Dictionary, flow: P
 			continue
 		wants[i] = is_hall(n.kind)
 		for w in outs[i]:
-			var b: int = at[links[w].b]
+			var b: int = at[_wl[w].l.b]
 			var to: Dictionary = order[b]
 			if is_store(to.kind):
-				wants[i] = wants[i] or not is_full(CARDS[n.kind].out)
+				wants[i] = wants[i] or not is_full(CARDS[n.kind].out) or _selling()
 			elif wants[b] and (is_shop(to.kind) or (busy(to) < FLAT_OUT and CARDS[n.kind].out in tight[b])):
 				wants[i] = true
 		var want: Array = takes(n).keys()
@@ -1049,6 +1096,8 @@ func from_dict(d: Dictionary) -> void:
 			var fresh := {"id": int(l.id), "a": int(l.a), "b": int(l.b)}
 			if l.has("g"):
 				fresh.g = l.g
+			if l.has("sell"):
+				fresh.sell = true
 			links.append(fresh)
 	_next = maxi(_next, int(d.get("next_id", 1)))
 	dirty = true

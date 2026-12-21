@@ -94,6 +94,8 @@ func _init() -> void:
 				moved[g._good(l)] = moved.get(g._good(l), 0.0) + g.carry[l.id]
 			if l.has("g"):
 				moved[l.g] = moved.get(l.g, 0.0) - g.carry[l.id]
+			for sg in g.sold.get(l.id, {}):   # sold from the pile at a Market
+				moved[sg] = moved.get(sg, 0.0) - g.sold[l.id][sg]
 		for good in moved:
 			if not near(g.into.get(good, 0.0) - g.off.get(good, 0.0), moved[good]):
 				check(false, "seed %d the pile of %s doesn't add up" % [seed_, good])
@@ -263,5 +265,36 @@ func _init() -> void:
 		if r.node_by_id(l.a).pos.y >= r.node_by_id(l.b).pos.y:
 			clash += 1
 	check(clash == 0, "tidying leaves no overlaps and runs downhill")
+	# a Storehouse linked to a Market sells only what the pile has no room for
+	var q := Lab.new()
+	var qf: Dictionary = q.add("forest", Vector2.ZERO)
+	var qs: Dictionary = q.add("store", Vector2.ZERO)
+	var qs2: Dictionary = q.add("store", Vector2.ZERO)
+	var qm: Dictionary = q.add("market", Vector2.ZERO)
+	var qc: Dictionary = q.add("carpenter", Vector2.ZERO)
+	check(q.cant_link(qs, qs2) != "" and q.cant_link(qs, qm) == "", "Storehouses don't link to each other, but do to a Market")
+	q.link(qf, qs)
+	q.link(qs, qm)
+	check(q.cant_link(qs, qm) != "", "only one link from a Storehouse to a Market")
+	q.solve()
+	check(q.rate == 0.0 and q.run[qf.id] > 0.0, "nothing is sold while there is room")
+	q.stock["logs"] = q.holds()
+	q.dirty = true
+	q.solve()
+	var qmade: float = q.run[qf.id]
+	check(qmade > 0.0 and near(q.rate, qmade * Lab.ITEMS["logs"][1]) and q._good(q.links[1]) == "logs", "a full pile sells what comes in: %.2f a second" % q.rate)
+	var qbefore: float = q.credits
+	q.advance(3600.0)
+	check(q.stock["logs"] >= q.holds() - 1.0 and q.credits > qbefore, "an hour on, the pile is still full and coins came in")
+	q.link(qs, qc)
+	q.link(qc, qm)
+	q.solve()
+	var qused: float = q.run[qc.id] * Lab.CARDS["carpenter"]["in"]["logs"]
+	var qsold: float = q.sold.get(q.links[1].id, {}).get("logs", 0.0)
+	check(qused > 0.0 and near(qsold, maxf(qmade - qused, 0.0)), "cards fed from the pile come first, the Market gets the rest: %.2f sold" % qsold)
+	var q2 := Lab.new()
+	q2.from_dict(JSON.parse_string(JSON.stringify(q.to_dict(), "", true, true)))
+	q2.solve()
+	check(q2.links.any(func(l): return l.has("sell")) and near(q2.rate, q.rate), "the selling link is saved")
 	print("DONE fails=", fails)
 	quit(fails)
