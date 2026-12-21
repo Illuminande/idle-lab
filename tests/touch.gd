@@ -143,7 +143,11 @@ func run() -> void:
 	await shot("4c_hall")
 	await press("close")
 	await press("tab", "goods")
+	await press("sale", "planks")
+	check(m.lab.for_sale.has("planks"), "a tap puts goods up for sale")
 	await shot("4d_goods")
+	await press("sale", "planks")
+	check(m.lab.for_sale.is_empty(), "and another keeps them")
 	await press("tab", "")
 	lab.hall_work = lab.hall_time() - 0.01
 	for i in 30:

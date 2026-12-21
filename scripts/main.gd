@@ -316,6 +316,11 @@ func act(what: String, arg = null) -> void:
 			chosen = null
 		"fit":
 			fit()
+		"sale":
+			lab.toggle_sale(arg)
+			_buzz()
+			if lab.for_sale.has(arg) and not lab.links.any(func(l): return l.has("sell")):
+				say("Now drag a link from a Storehouse to a Market.", GOLD, 4.0)
 		"cut":
 			lab.unlink(picked)
 			picked = null
@@ -782,7 +787,7 @@ static func recipe(kind: String) -> String:
 	if c.has("pay"):
 		return "Sells any goods, the most valuable first%s." % ("" if c.pay == 1.0 else ", for %s times the normal price" % c.pay)
 	if kind == "store":
-		return "Keeps what you make, to build and upgrade with. All Storehouses share one pile. Link one to a Market to sell what doesn't fit."
+		return "Keeps what you make, to build and upgrade with. All Storehouses share one pile. Link one to a Market to sell what doesn't fit, or goods you pick in the Goods tab."
 	if kind == "hall":
 		return "Grows while it gets these goods. Each level opens cards, and makes every card 8% faster."
 	if c["in"].is_empty():
@@ -918,7 +923,7 @@ func _hall_foot(r: Rect2, n: Dictionary) -> void:
 func _goods() -> void:
 	var y := top() + 50
 	text(Vector2(24, y), "Your Storehouse%s" % ("s" if lab.nodes.filter(func(n): return Lab.is_store(n.kind)).size() > 1 else ""), 30, TEXT, 0, -1, true)
-	text(Vector2(24, y + 36), "Room for %s of each. Upgrade it, or build another, for more." % fmt(lab.holds()), 22, DIM, 0, vs.x - 48)
+	text(Vector2(24, y + 36), "Room for %s of each. Tap goods to sell them at a linked Market." % fmt(lab.holds()), 22, DIM, 0, vs.x - 48)
 	y += 62
 	var ks := ITEMS.keys().filter(func(g): return lab.stock.get(g, 0.0) >= 1.0 or lab.into.get(g, 0.0) > 0.0 or lab.off.get(g, 0.0) > 0.0)
 	if ks.is_empty():
@@ -936,6 +941,9 @@ func _goods() -> void:
 		var col := Color(ITEMS[g][2])
 		draw_rect(r, SHEET)
 		draw_rect(Rect2(at, Vector2(w * clampf(have / most, 0.0, 1.0), h - 6)), Color(col, 0.22))
+		if lab.for_sale.has(g):
+			draw_rect(r, GOLD, false, 3.0)
+		button(r, "sale", g)
 		var big := minf(40.0, h - 14)
 		icon(source[g], at + Vector2(10, (h - 6 - big) * 0.5), big, col)
 		var left := at.x + big + 22
@@ -943,6 +951,8 @@ func _goods() -> void:
 		if h >= 56:
 			text(Vector2(left, at.y + h * 0.4), ITEMS[g][0], 20, TEXT, 0, wide * 0.6)
 			text(Vector2(left, at.y + h * 0.4), fmt(floorf(have)), 22, TEXT, 2, wide, true)
+			if lab.for_sale.has(g):
+				text(Vector2(left, at.y + h * 0.76), "selling", 18, GOLD, 0, wide * 0.5)
 			text(Vector2(left, at.y + h * 0.76), "full" if lab.is_full(g) and gain >= 0.0 else "%s%s/min" % ["+" if gain >= 0.0 else "-", fmt(absf(gain))], 18, FULL if lab.is_full(g) else BAD if gain < 0.0 else DIM, 2, wide)
 		else:
 			text(Vector2(left, at.y + h * 0.58), ITEMS[g][0], 17, TEXT, 0, wide * 0.5)

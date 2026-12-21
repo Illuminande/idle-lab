@@ -81,6 +81,7 @@ var rng := RandomNumberGenerator.new()
 # worked out by solve()
 var run := {}            # card id -> goods a second made (or sold)
 var full := {}           # card id -> the most it could do
+var for_sale := {}       # goods the player wants sold straight from the pile
 var sold := {}           # link from a Storehouse to a shop -> good -> how many a second it sells
 var _wl := []
 var flags := {}          # card id -> ["in" or "out", a few words, the good, gets, needs], when something holds it back
@@ -500,6 +501,8 @@ func solve() -> void:
 	for l in links:
 		if is_store(_by_id[l.b].kind):
 			kept_goods[_good(l)] = true
+	for g in for_sale:
+		kept_goods[g] = true
 	_wl.clear()         # the wires: a link from a Storehouse to a shop is one for each good it keeps
 	for l in links:
 		if l.has("sell"):
@@ -594,7 +597,7 @@ func solve() -> void:
 			if shop[i]:
 				var room := cap[i]
 				for w in ins[i][0]:   # the dearest goods go first
-					asks[w] = maxf(0.0, room) if sellw[w] == 0 or stuffed[good_on[w]] else 0.0
+					asks[w] = maxf(0.0, room) if sellw[w] == 0 or stuffed.get(good_on[w], false) or for_sale.has(good_on[w]) else 0.0
 					room -= flow[w]
 				continue
 			var want := 0.0
@@ -633,7 +636,8 @@ func solve() -> void:
 			if not outs[i].is_empty():
 				_share(can, outs[i], asks, flow, last)
 			if order[i].kind == "pile" and Array(outs[i]).any(func(w): return sellw[w] == 1):
-				var spare := 0.0   # only what comes in and nobody else takes is sold
+				var g: String = order[i].good   # only what comes in and nobody else takes is sold, unless the player wants it all sold
+				var spare := 1.0e18 if for_sale.has(g) and not gone[g] else 0.0
 				for w in kept.get(order[i].good, []):
 					spare += flow[w]
 				for w in outs[i]:
@@ -741,6 +745,13 @@ func _good(l: Dictionary) -> String:
 				most = g
 		return most
 	return l.g if l.has("g") else CARDS[_by_id[l.a].kind].out
+
+
+## Sells this good from the pile, or keeps it again.
+func toggle_sale(good: String) -> void:
+	if not for_sale.erase(good):
+		for_sale[good] = true
+	dirty = true
 
 
 ## A Storehouse is linked to a shop that can sell more.
@@ -866,7 +877,7 @@ func state(n: Dictionary) -> String:
 	if is_shop(n.kind):
 		if not f.is_empty():
 			return "Nothing to sell yet. Link a card to it." if f[0] == "in" else "Selling as much as it can. Upgrade it to sell more."
-		return "It could sell more. Link more goods to it."
+		return "It could sell more. Link more goods to it%s." % (", or pick some to sell in the Goods tab" if links.any(func(l): return l.b == n.id and l.has("sell")) else "")
 	if not f.is_empty() and f[0] == "in" and not has_input(n, f[2]):
 		return "Stopped. Link a card that makes %s." % ("ore" if is_forge(n.kind) and ORES.has(f[2]) else ITEMS[f[2]][0])
 	if not is_hall(n.kind) and not links.any(func(l): return l.a == n.id):
@@ -1043,7 +1054,7 @@ func tidy() -> void:
 
 func to_dict() -> Dictionary:
 	var ns := nodes.map(func(n): return {"id": n.id, "kind": n.kind, "x": n.pos.x, "y": n.pos.y, "tier": n.tier, "made": n.made, "left": n.left, "paid": n.paid, "goods": n.goods})
-	return {"v": 10, "nodes": ns, "links": links.duplicate(true), "stock": stock.duplicate(), "hall": hall, "hall_work": hall_work, "relics": relics.keys(),
+	return {"v": 10, "nodes": ns, "links": links.duplicate(true), "stock": stock.duplicate(), "for_sale": for_sale.keys(), "hall": hall, "hall_work": hall_work, "relics": relics.keys(),
 		"credits": credits, "played": played, "guide": guide, "next_id": _next}
 
 
@@ -1060,6 +1071,9 @@ func from_dict(d: Dictionary) -> void:
 	for g in d.get("stock", {}):
 		if ITEMS.has(g):
 			stock[g] = float(d.stock[g])
+	for g in d.get("for_sale", []):
+		if ITEMS.has(g):
+			for_sale[g] = true
 	if v < 10:
 		_hall_from_levels(d, v)
 	for r in d.get("relics", []):

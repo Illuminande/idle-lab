@@ -292,9 +292,17 @@ func _init() -> void:
 	var qused: float = q.run[qc.id] * Lab.CARDS["carpenter"]["in"]["logs"]
 	var qsold: float = q.sold.get(q.links[1].id, {}).get("logs", 0.0)
 	check(qused > 0.0 and near(qsold, maxf(qmade - qused, 0.0)), "cards fed from the pile come first, the Market gets the rest: %.2f sold" % qsold)
+	q.stock["logs"] = 150.0
+	q.stock["stone"] = 100.0
+	q.toggle_sale("stone")
+	q.solve()
+	check(q.off.get("stone", 0.0) > 0.0 and q.sold.get(q.links[1].id, {}).get("logs", 0.0) == 0.0, "goods picked for sale leave the pile, the others stay")
+	var qcoins: float = q.credits
+	q.advance(3600.0)
+	check(q.stock["stone"] < 0.01 and q.credits >= qcoins + 100.0 * Lab.ITEMS["stone"][1], "and the whole pile of it turns into coins")
 	var q2 := Lab.new()
 	q2.from_dict(JSON.parse_string(JSON.stringify(q.to_dict(), "", true, true)))
 	q2.solve()
-	check(q2.links.any(func(l): return l.has("sell")) and near(q2.rate, q.rate), "the selling link is saved")
+	check(q2.links.any(func(l): return l.has("sell")) and near(q2.rate, q.rate) and q2.for_sale.has("stone"), "the selling link and goods for sale are saved")
 	print("DONE fails=", fails)
 	quit(fails)
