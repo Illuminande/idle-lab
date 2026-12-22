@@ -1,6 +1,6 @@
 # Idle Lab
 
-A slow, offline incremental for Android. Drag medieval crafts onto a board as cards, wire them together, and let them run. Goods pile up in a Storehouse to build and upgrade with, and a Town Hall takes them to grow and open new cards. 79 cards, 24 Town Hall levels, 32 relics, and about a year to max it all. Made with Godot 4.7.
+A slow, offline incremental for Android. Drag medieval crafts onto a board as cards, wire them together, and let them run. Goods go into storage through Imports, to build and upgrade with, and out again through Exports, and a Town Hall takes them to grow and open new cards. 80 cards, 24 Town Hall levels, 32 relics, and about a year to max it all. Made with Godot 4.7.
 
 Install through [Obtainium](https://github.com/ImranR98/Obtainium) with this repo's address, or download `IdleLab.apk` from Releases.
 

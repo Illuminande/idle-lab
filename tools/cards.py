@@ -131,7 +131,8 @@ for id_, name, icon, lv, rate, pay in SHOPS:
     worth = num(10 * G ** (lv - 1))
     cards.append((5, lv, '\t"%s": {"name": "%s", "icon": "%s", "skill": "uploading", "lv": %d, "hall": %d, "cost": %s, "mats": %s, "rate": %s, "in": {}, "out": "", "pay": %s, "worth": %s},'
         % (id_, name, icon, lv, hall(lv), 60.0 if lv == 1 else num(worth / 4 * buy(lv)), mats("T", lv), float(rate), pay, worth)))
-cards.append((5, 0, '\t"store": {"name": "Storehouse", "icon": "brewhouse", "skill": "uploading", "lv": 1, "hall": 1, "cost": 50.0, "mats": ["planks", "copper"], "rate": 1.0, "in": {}, "out": ""},'))
+cards.append((5, 0, '\t"store": {"name": "Import", "icon": "brewhouse", "skill": "uploading", "lv": 1, "hall": 1, "cost": 50.0, "mats": ["planks", "copper"], "rate": 1.0, "in": {}, "out": ""},'))
+cards.append((5, 0, '\t"export": {"name": "Export", "icon": "cart", "skill": "uploading", "lv": 1, "hall": 1, "cost": 50.0, "mats": [], "rate": 1.0, "in": {}, "out": ""},'))
 cards.append((6, 0, '\t"hall": {"name": "Town Hall", "icon": "guildhall", "skill": "uploading", "lv": 1, "hall": 99, "cost": 0.0, "mats": [], "rate": 1.0, "in": {}, "out": ""},'))
 cards.sort(key=lambda c: c[:2])
 p = "scripts/data.gd"

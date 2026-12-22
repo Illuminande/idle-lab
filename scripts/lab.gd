@@ -22,7 +22,7 @@ const WAIT_EARLY := 2.0
 const WAIT_LATE := 1.05
 const WALL := 8              # the size where it turns
 const NEW_GOODS := 0.25      # a new card's goods, as a share of what its coins stand for
-const HOLDS := 200.0         # of each good, in a size 1 Storehouse
+const HOLDS := 200.0         # of each good, in a size 1 Import
 ## Seconds an upgrade takes to build, by size. The last one goes for every size after.
 ## This is the wall: start all you can, and come back when they are done.
 const BUILD := [10, 30, 120, 600, 2700, 7200, 14400, 21600, 28800, 36000, 43200, 50400, 57600, 64800, 72000, 79200, 86400]
@@ -68,7 +68,7 @@ const GRID := 30.0
 
 var nodes: Array = []    # {id, kind, pos, tier, made, left, paid}. left: seconds until an upgrade is built
 var links: Array = []    # {id, a, b}
-var stock := {}          # good -> how many lie in the Storehouses
+var stock := {}          # good -> how many are in storage
 var hall := 1            # the Town Hall's level
 var hall_work := 0.0     # seconds of full supply towards the next
 var relics := {}
@@ -82,9 +82,10 @@ var rng := RandomNumberGenerator.new()
 var run := {}            # card id -> goods a second made (or sold)
 var full := {}           # card id -> the most it could do
 var hall_on := false     # the Town Hall is taking goods from the pile
-var for_sale := {}       # goods the player wants sold straight from the pile
-var sold := {}           # link from a Storehouse to a shop -> good -> how many a second it sells
+var sold := {}           # link from an Export of all goods -> good -> how many a second it brings
 var _wl := []
+var _gate := PackedByteArray()   # for each of those wires, how freely the pile gives. See _gate_of
+var _floors := {}        # good -> how low its Exports let the pile go
 var flags := {}          # card id -> ["in" or "out", a few words, the good, gets, needs], when something holds it back
 var shorts := {}         # card id -> every good it can't get more of
 var carry := {}          # wire id -> goods a second
@@ -114,6 +115,9 @@ func start() -> void:
 
 func add(kind: String, pos: Vector2) -> Dictionary:
 	var n := {"id": _next, "kind": kind, "pos": pos, "tier": 1, "made": 0.0, "left": 0.0, "paid": CARDS[kind].cost, "goods": {}}
+	if is_export(kind):
+		n.good = ""     # what it sends: a good, "all", or "" when nobody has said yet
+		n.keep = 0.0    # the part of the room it leaves filled
 	_next += 1
 	nodes.append(n)
 	_by_id[n.id] = n
@@ -164,9 +168,33 @@ func open(kind: String) -> bool:
 func hall_left() -> Dictionary:
 	var out := {}
 	for l in links:
-		if l.has("g") and is_hall(_by_id[l.b].kind) and hall_takes().has(l.g):
-			out[l.g] = hall_takes()[l.g] * (hall_time() - hall_work)
+		for g in hall_goods(l):
+			out[g] = hall_takes()[g] * (hall_time() - hall_work)
 	return out
+
+
+## The goods this link brings the Town Hall from storage. An Export of all goods leaves out
+## what a card already brings straight to it.
+func hall_goods(l: Dictionary) -> Array:
+	if not is_hall(_by_id[l.b].kind) or not is_export(_by_id[l.a].kind):
+		return []
+	if l.has("g"):
+		return [l.g] if hall_takes().has(l.g) else []
+	return hall_takes().keys().filter(func(g): return not links.any(func(x): return x.b == l.b and CARDS[_by_id[x.a].kind].out == g))
+
+
+## How much of the room the Town Hall's Exports of this good keep filled.
+func hall_keeps(good: String) -> float:
+	var least := 1.0
+	for l in links:
+		if good in hall_goods(l):
+			least = minf(least, _by_id[l.a].keep)
+	return least
+
+
+## What the Town Hall can have of a good.
+func hall_has(good: String) -> float:
+	return maxf(0.0, stock.get(good, 0.0) - hall_keeps(good) * holds())
 
 
 ## It leaves the pile alone until there is enough to finish the level.
@@ -179,9 +207,9 @@ func _check_hall() -> void:
 	var left := hall_left()
 	var was := hall_on
 	if hall_on:
-		hall_on = not left.is_empty() and left.keys().all(func(g): return stock.get(g, 0.0) >= left[g] * 0.9 - hall_takes()[g] * 60.0)
+		hall_on = not left.is_empty() and left.keys().all(func(g): return hall_has(g) >= left[g] * 0.9 - hall_takes()[g] * 60.0)
 	else:
-		hall_on = not left.is_empty() and left.keys().all(func(g): return stock.get(g, 0.0) >= left[g] - 0.01)
+		hall_on = not left.is_empty() and left.keys().all(func(g): return hall_has(g) >= left[g] - 0.01)
 	if hall_on != was:
 		dirty = true
 
@@ -198,7 +226,7 @@ func _grow_hall() -> void:
 		else:
 			fresh.append(CARDS[k].name)
 	var want := hall_takes()   # links with goods it is done with come off
-	links = links.filter(func(l): return not is_hall(_by_id[l.b].kind) or want.has(_good(l)))
+	links = links.filter(func(l): return not is_hall(_by_id[l.b].kind) or l.has("all") or want.has(_good(l)))
 	dirty = true
 	events.append({"k": "hall", "lv": hall, "new": fresh, "ores": ores})
 
@@ -242,6 +270,8 @@ func cost(kind: String) -> float:
 
 ## The price when you already have this many.
 static func copy_cost(kind: String, have: int) -> float:
+	if is_export(kind):   # you need one for each good, so they stay cheap
+		return CARDS[kind].cost
 	return CARDS[kind].cost * pow(COPY_EARLY, mini(have, COPY_EASY)) * pow(COPY, maxi(have - COPY_EASY, 0))
 
 
@@ -297,8 +327,7 @@ func has_goods(need: Dictionary) -> bool:
 
 func _spend(need: Dictionary) -> void:
 	for g in need:
-		if is_full(g) or stock[g] - need[g] <= 0.001:
-			dirty = true
+		dirty = true
 		stock[g] = maxf(0.0, stock.get(g, 0.0) - need[g])
 
 
@@ -327,7 +356,7 @@ func buy(kind: String, pos: Vector2):
 
 
 func upgrade(n: Dictionary) -> bool:
-	if is_hall(n.kind) or n.tier >= MAX_SIZE or n.left > 0.0 or not has_goods(up_cost(n)):
+	if is_hall(n.kind) or is_export(n.kind) or n.tier >= MAX_SIZE or n.left > 0.0 or not has_goods(up_cost(n)):
 		return false
 	var need := up_cost(n)
 	_spend(need)
@@ -385,7 +414,32 @@ static func is_store(kind: String) -> bool:
 	return kind == "store"
 
 
-## Takes any goods and makes none: shops and Storehouses.
+## Goods come out of the pile here.
+static func is_export(kind: String) -> bool:
+	return kind == "export"
+
+
+## The good that leaves a card, or "".
+static func out_of(n: Dictionary) -> String:
+	return CARDS[n.kind].out if not is_export(n.kind) else n.good if n.good != "all" else ""
+
+
+## Changes what an Export sends. Links that make no sense any more come off.
+func set_good(n: Dictionary, good: String) -> void:
+	var to := links.filter(func(l): return l.a == n.id).map(func(l): return l.b)
+	links = links.filter(func(l): return l.a != n.id)
+	n.good = good
+	for id in to:
+		link(n, _by_id[id])
+	dirty = true
+
+
+func set_keep(n: Dictionary, keep: float) -> void:
+	n.keep = keep
+	dirty = true
+
+
+## Takes any goods and makes none: shops and Imports.
 static func is_sink(kind: String) -> bool:
 	return is_shop(kind) or is_store(kind)
 
@@ -394,7 +448,7 @@ static func holds_at(size: int) -> float:
 	return _neat(HOLDS * _climb(size))
 
 
-## How many of each good fit, over all Storehouses.
+## How many of each good fit, over all Imports.
 func holds() -> float:
 	return nodes.reduce(func(sum, n): return sum + (holds_at(n.tier) if is_store(n.kind) else 0.0), 0.0)
 
@@ -403,7 +457,7 @@ func is_full(good: String) -> bool:
 	return stock.get(good, 0.0) >= holds() - 0.001
 
 
-## The good a link from the Storehouse to this card would carry: the first it has no link for.
+## What a new Export would send this card: the first good it has no link for.
 func _from_pile(b: Dictionary) -> String:
 	if is_forge(b.kind) and ore_of(b) == "":
 		for o in ORES:
@@ -427,19 +481,25 @@ func cant_link(a: Dictionary, b: Dictionary) -> String:
 	if a.id == b.id or is_shop(a.kind) or is_hall(a.kind):
 		return "That can't go there."
 	if is_store(a.kind):
-		if is_store(b.kind):
-			return "All Storehouses already share one pile. Another Storehouse just adds room."
-		if is_shop(b.kind):
-			return "Already linked." if links.any(func(l): return l.a == a.id and l.b == b.id) else ""
-		if is_sink(b.kind):
-			return "That can't go there."
-		if takes(b).is_empty():
-			return "%s doesn't need anything." % CARDS[b.kind].name
-		return "" if _from_pile(b) != "" else "It already has a link for everything it takes."
+		return "Goods come back out of an Export."
+	if is_export(b.kind):
+		return "An Export only sends goods. Link this to an Import."
 	for l in links:
 		if l.a == a.id and l.b == b.id:
 			return "Already linked."
-	var out: String = CARDS[a.kind].out
+	var out := out_of(a)
+	if is_export(a.kind) and out == "":
+		if is_store(b.kind):
+			return "Goods in an Import are already in storage."
+		if is_shop(b.kind) or (is_hall(b.kind) and not takes(b).is_empty()):
+			return ""
+		if a.good == "all":
+			return "All goods can only go to a Market or the Town Hall. Pick one good for this Export first."
+		if takes(b).is_empty():
+			return "%s doesn't need anything." % CARDS[b.kind].name
+		return "" if _from_pile(b) != "" else "It already has a link for everything it takes."
+	if is_export(a.kind) and is_store(b.kind):
+		return "Goods in an Import are already in storage."
 	if is_sink(b.kind) or takes(b).has(out):
 		return ""
 	if is_hall(b.kind):
@@ -466,14 +526,19 @@ func ore_of(n: Dictionary) -> String:
 func link(a: Dictionary, b: Dictionary):
 	if cant_link(a, b) != "":
 		return null
-	var out: String = _from_pile(b) if is_store(a.kind) else CARDS[a.kind].out
+	if is_export(a.kind) and a.good == "":   # nobody has said what it sends: whatever suits the first card
+		a.good = "all" if is_shop(b.kind) or is_hall(b.kind) else _from_pile(b)
+		if is_shop(b.kind):
+			a.keep = 1.0
+	var out := out_of(a)
 	if is_forge(b.kind) and ORES.has(out) and ORES[out] != b.kind:
 		_turn_forge(b, ORES[out])
 	var l := {"id": _next, "a": a.id, "b": b.id}
-	if is_store(a.kind) and is_shop(b.kind):
-		l.sell = true
-	elif is_store(a.kind):
-		l.g = out
+	if is_export(a.kind):
+		if a.good == "all":
+			l.all = true
+		else:
+			l.g = out
 	_next += 1
 	links.append(l)
 	dirty = true
@@ -527,20 +592,25 @@ func solve() -> void:
 			_rank[g] = _rank.size() * 2
 		_rank[""] = 9999
 	var order := nodes.duplicate()
-	var kept_goods := {}
+	_wl.clear()         # the wires: a link from an Export of all goods is one for each good
+	_gate.clear()
+	_floors.clear()
 	for l in links:
-		if is_store(_by_id[l.b].kind):
-			kept_goods[_good(l)] = true
-	for g in for_sale:
-		kept_goods[g] = true
-	_wl.clear()         # the wires: a link from a Storehouse to a shop is one for each good it keeps
-	for l in links:
-		if l.has("sell"):
-			for g in kept_goods:
-				_wl.append({"l": l, "g": g, "pile": true, "sell": true})
-		else:
-			_wl.append({"l": l, "g": _good(l), "pile": l.has("g"), "sell": false})
-	var piles := {}     # good -> the pile as a source, for links out of a Storehouse
+		var from: Dictionary = _by_id[l.a]
+		if not is_export(from.kind):
+			_wl.append({"l": l, "g": _good(l), "pile": false})
+			_gate.append(0)
+			continue
+		var to_hall := is_hall(_by_id[l.b].kind)
+		for g in [l.g] if l.has("g") else hall_goods(l) if to_hall else ITEMS.keys():
+			var gate := _gate_of(g, from.keep)
+			if from.keep > 0.0 and from.keep < 1.0:
+				_floors.get_or_add(g, {})[from.keep * holds()] = true
+			if l.has("all") and not to_hall and (gate == 3 or (gate == 2 and from.keep == 0.0 and not links.any(func(x): return is_store(_by_id[x.b].kind) and _good(x) == g))):
+				continue   # nothing to sell of this one
+			_wl.append({"l": l, "g": g, "pile": true})
+			_gate.append(3 if to_hall and waits else gate)
+	var piles := {}     # good -> the pile as a source, for links out of an Export
 	for e in _wl:
 		if e.pile and not piles.has(e.g):
 			piles[e.g] = {"id": "pile " + e.g, "kind": "pile", "good": e.g}
@@ -572,17 +642,15 @@ func solve() -> void:
 		ins.append([[]] if shop[i] or store[i] else want.keys().map(func(_g): return []))
 		need.append(PackedFloat64Array(want.values()))
 	var wires := _wl.size()
-	var sellw := PackedByteArray()   # 1 for wires that sell what the pile has no room for
 	var price := PackedFloat64Array()
 	var good_on := []
-	var last := PackedByteArray()      # 1 for wires to shops and Storehouses: cards come before them. 2 for the Town Hall
+	var last := PackedByteArray()      # 1 for wires to shops and Imports: cards come before them. 2 for the Town Hall
 	var kept := {}      # good -> the wires that bring it to the pile
 	for w in wires:
 		var l: Dictionary = _wl[w].l
 		var good: String = _wl[w].g
 		var a: int = at["pile " + good] if _wl[w].pile else at[l.a]
 		var b: int = at[l.b]
-		sellw.append(1 if _wl[w].sell else 0)
 		good_on.append(good)
 		price.append(ITEMS[good][1])
 		last.append(1 if shop[b] or store[b] else 2 if order[b].kind == "hall" else 0)
@@ -594,11 +662,8 @@ func solve() -> void:
 		if shop[i]:
 			ins[i][0].sort_custom(func(x, y): return price[x] > price[y])
 	var stuffed := {}
-	var gone := {}
 	for g in kept:
 		stuffed[g] = is_full(g)
-	for g in piles:
-		gone[g] = stock.get(g, 0.0) <= 0.001
 	var flow := PackedFloat64Array()   # goods a second on each wire
 	var asks := PackedFloat64Array()   # and what its card could use
 	flow.resize(wires)
@@ -627,7 +692,7 @@ func solve() -> void:
 			if shop[i]:
 				var room := cap[i]
 				for w in ins[i][0]:   # the dearest goods go first
-					asks[w] = maxf(0.0, room) if sellw[w] == 0 or stuffed.get(good_on[w], false) or for_sale.has(good_on[w]) else 0.0
+					asks[w] = maxf(0.0, room) if _gate[w] != 3 else 0.0
 					room -= flow[w]
 				continue
 			var want := 0.0
@@ -641,16 +706,28 @@ func solve() -> void:
 					sum += flow[w]
 				for w in ins[i][g]:
 					asks[w] = most * flow[w] / sum if sum > most else most - sum + flow[w]
-					if waits and last[w] == 2 and _wl[w].pile:
+					if _gate[w] == 3:
 						asks[w] = 0.0
 		for i in count_:
 			if shop[i] or store[i]:
 				continue
-			var can := cap[i]
-			if order[i].kind == "pile" and gone[order[i].good]:   # an empty pile only passes on what comes in
-				can = 0.0
+			if order[i].kind == "pile":
+				var rest := PackedInt32Array()   # these only pass on what comes in and nobody else takes
+				var spare := 0.0
 				for w in kept.get(order[i].good, []):
-					can += flow[w]
+					spare += flow[w]
+				for w in outs[i]:
+					if _gate[w] == 1:
+						flow[w] = asks[w]
+						spare -= flow[w]
+					elif _gate[w] == 2:
+						rest.append(w)
+					else:
+						flow[w] = 0.0
+				if not rest.is_empty():
+					_share(maxf(0.0, spare), rest, asks, flow, last)
+				continue
+			var can := cap[i]
 			var goods: int = ins[i].size()
 			var bring := PackedFloat64Array()
 			for g in goods:
@@ -667,18 +744,6 @@ func solve() -> void:
 				limit[i][g] = lim
 			if not outs[i].is_empty():
 				_share(can, outs[i], asks, flow, last)
-			if order[i].kind == "pile" and Array(outs[i]).any(func(w): return sellw[w] == 1):
-				var g: String = order[i].good   # only what comes in and nobody else takes is sold, unless the player wants it all sold
-				var spare := 1.0e18 if for_sale.has(g) and not gone[g] else 0.0
-				for w in kept.get(order[i].good, []):
-					spare += flow[w]
-				for w in outs[i]:
-					if sellw[w] == 0:
-						spare -= flow[w]
-				for w in outs[i]:
-					if sellw[w] == 1:
-						flow[w] = clampf(flow[w], 0.0, maxf(spare, 0.0))
-						spare -= flow[w]
 	# last, from the shops back: every wire carries just what its card uses
 	carry.clear()
 	run.clear()
@@ -723,17 +788,22 @@ func solve() -> void:
 			for w in ins[i][g]:
 				flow[w] *= trim
 	sold.clear()
+	for l in links:
+		carry[l.id] = 0.0
 	for w in wires:
 		var id: int = _wl[w].l.id
 		carry[id] = carry.get(id, 0.0) + flow[w]
-		if sellw[w] == 1 and flow[w] > 1e-9:
+		if _wl[w].l.has("all") and flow[w] > 1e-9:
 			sold.get_or_add(id, {})[good_on[w]] = flow[w]
+	for l in links:
+		if is_export(_by_id[l.a].kind):
+			run[l.a] = run.get(l.a, 0.0) + carry.get(l.id, 0.0)
 	_find_limits(order, ins, outs, at, flow, last)
 
 
-## Shares `amount` over wires: cards first, then shops and Storehouses. Small asks are met in
+## Shares `amount` over wires: cards first, then shops and Imports. Small asks are met in
 ## full and the rest is split evenly. The Town Hall counts as a card, but leaves the shops and
-## Storehouses half, so the goods to build with keep coming.
+## Imports half, so the goods to build with keep coming.
 static func _share(amount: float, out: PackedInt32Array, asks: PackedFloat64Array, flow: PackedFloat64Array, last: PackedByteArray) -> void:
 	if out.size() == 1:
 		flow[out[0]] = minf(amount, asks[out[0]])
@@ -770,7 +840,7 @@ static func _share(amount: float, out: PackedInt32Array, asks: PackedFloat64Arra
 
 
 func _good(l: Dictionary) -> String:
-	if l.has("sell"):   # the good it sells most of now, or "" when it sells nothing
+	if l.has("all"):   # the good it brings most of now, or "" when it brings nothing
 		var most := ""
 		for g in sold.get(l.id, {}):
 			if most == "" or sold[l.id][g] > sold[l.id][most]:
@@ -779,16 +849,25 @@ func _good(l: Dictionary) -> String:
 	return l.g if l.has("g") else CARDS[_by_id[l.a].kind].out
 
 
-## Sells this good from the pile, or keeps it again.
-func toggle_sale(good: String) -> void:
-	if not for_sale.erase(good):
-		for_sale[good] = true
-	dirty = true
+## How freely the pile gives a good to an Export that keeps this much of the room filled:
+## 1 as much as is asked, 2 only what comes in and nobody else takes, 3 nothing.
+func _gate_of(good: String, keep: float) -> int:
+	var side := _side_of(good, keep * holds())
+	return 1 if side > 0 else 2 if side == 0 else 3
 
 
-## A Storehouse is linked to a shop that can sell more.
-func _selling() -> bool:
-	return links.any(func(l): return l.has("sell") and busy(_by_id[l.b]) < FLAT_OUT)
+## Is the pile over this mark, under it, or on it?
+func _side_of(good: String, mark: float) -> int:
+	var over: float = stock.get(good, 0.0) - mark
+	return 0 if absf(over) <= maxf(0.0011, mark * 1e-9) else 1 if over > 0.0 else -1
+
+
+## An Export takes this good to a shop that can sell more.
+func _selling(good: String) -> bool:
+	for w in _wl.size():
+		if _wl[w].g == good and _gate[w] in [1, 2] and is_shop(_by_id[_wl[w].l.b].kind) and busy(_by_id[_wl[w].l.b]) < FLAT_OUT:
+			return true
+	return false
 
 
 ## What holds each card back, followed along the wires to the card that really does it:
@@ -800,8 +879,10 @@ func _find_limits(order: Array, ins: Array, outs: Array, at: Dictionary, flow: P
 	var tight := []     # card -> the goods it can't get more of
 	var more := func(w: int) -> bool:   # would this wire bring more if its card took more?
 		var a: int = at["pile " + _wl[w].g] if _wl[w].pile else at[_wl[w].l.a]
-		if can[a]:
+		if can[a] or _gate[w] == 1:
 			return true
+		if _gate[w] == 3:
+			return false
 		var sum := 0.0
 		for v in outs[a]:
 			sum += flow[v]
@@ -812,7 +893,7 @@ func _find_limits(order: Array, ins: Array, outs: Array, at: Dictionary, flow: P
 	for i in order.size():
 		var n: Dictionary = order[i]
 		if n.kind == "pile":
-			can.append(stock.get(n.good, 0.0) > 0.001)
+			can.append(false)
 			tight.append([])
 			continue
 		var t := []
@@ -831,6 +912,12 @@ func _find_limits(order: Array, ins: Array, outs: Array, at: Dictionary, flow: P
 		if n.kind == "pile" or is_store(n.kind):
 			wants[i] = true
 			continue
+		if is_export(n.kind):
+			wants[i] = true
+			var f := _export_flag(n)
+			if not f.is_empty():
+				flags[n.id] = f
+			continue
 		if is_shop(n.kind):
 			wants[i] = busy(n) < FLAT_OUT
 			if ins[i][0].is_empty():
@@ -843,7 +930,7 @@ func _find_limits(order: Array, ins: Array, outs: Array, at: Dictionary, flow: P
 			var b: int = at[_wl[w].l.b]
 			var to: Dictionary = order[b]
 			if is_store(to.kind):
-				wants[i] = wants[i] or not is_full(CARDS[n.kind].out) or _selling()
+				wants[i] = wants[i] or not is_full(CARDS[n.kind].out) or _selling(CARDS[n.kind].out)
 			elif wants[b] and (is_shop(to.kind) or (busy(to) < FLAT_OUT and CARDS[n.kind].out in tight[b])):
 				wants[i] = true
 		var want: Array = takes(n).keys()
@@ -863,6 +950,22 @@ func _find_limits(order: Array, ins: Array, outs: Array, at: Dictionary, flow: P
 				flags[n.id] = ["in", "ore" if is_forge(n.kind) and ORES.has(tight[i][0]) else ITEMS[tight[i][0]][0], tight[i][0], gets(n, tight[i][0]), needs(n, tight[i][0])]
 
 
+## Why an Export sends nothing.
+func _export_flag(n: Dictionary) -> Array:
+	if n.good == "":
+		return ["in", "pick a good", ""]
+	var mine := links.filter(func(l): return l.a == n.id)
+	if mine.is_empty():
+		return ["out", "no link out", ""]
+	if run.get(n.id, 0.0) > 1e-9:
+		return []
+	if hall_waits() and mine.all(func(l): return is_hall(_by_id[l.b].kind)):
+		return ["out", "saving up", ""]
+	if n.keep > 0.0:
+		return ["out", "keeping it", ""]
+	return ["in", "none left", ""] if n.good != "all" and stock.get(n.good, 0.0) <= 0.01 else []
+
+
 func busy(n: Dictionary) -> float:
 	return clampf(run.get(n.id, 0.0) / maxf(full.get(n.id, 1.0), 1e-9), 0.0, 1.0)
 
@@ -875,13 +978,20 @@ func needs(n: Dictionary, good: String) -> float:
 func gets(n: Dictionary, good: String) -> float:
 	var sum := 0.0
 	for l in links:
-		if l.b == n.id and _good(l) == good:
+		if l.b == n.id and l.has("all"):
+			sum += sold.get(l.id, {}).get(good, 0.0)
+		elif l.b == n.id and _good(l) == good:
 			sum += carry.get(l.id, 0.0)
 	return sum
 
 
+## Does this link carry the good, or would it?
+func brings(l: Dictionary, good: String) -> bool:
+	return good in hall_goods(l) or is_shop(_by_id[l.b].kind) if l.has("all") else _good(l) == good
+
+
 func has_input(n: Dictionary, good: String) -> bool:
-	return links.any(func(l): return l.b == n.id and _good(l) == good)
+	return links.any(func(l): return l.b == n.id and brings(l, good))
 
 
 ## The card a shortage comes from: follows it back to one that is already doing all it can.
@@ -889,7 +999,7 @@ func culprit(n: Dictionary) -> Dictionary:
 	var c := n
 	while flags.has(c.id) and flags[c.id][0] == "in":
 		var from := links.filter(func(l): return l.b == c.id and _good(l) == flags[c.id][2])
-		if from.is_empty() or is_store(_by_id[from[0].a].kind):
+		if from.is_empty() or is_export(_by_id[from[0].a].kind):
 			break
 		c = _by_id[from[0].a]
 	return c
@@ -905,23 +1015,36 @@ func state(n: Dictionary) -> String:
 		var top: Array = stock.keys().filter(func(g): return into.has(g) and is_full(g)).map(func(g): return ITEMS[g][0])
 		if not links.any(func(l): return l.b == n.id):
 			return "Link cards to it, and what they make piles up here."
-		return "No room for more %s. Upgrade it to hold more." % " or ".join(top.slice(0, 3)) if not top.is_empty() else "Drag a link from it to a card to feed that card from the pile."
+		return "No room for more %s. Upgrade it to hold more." % " or ".join(top.slice(0, 3)) if not top.is_empty() else "Build an Export to send goods from storage to a card."
+	if is_export(n.kind):
+		if n.good == "":
+			return "Pick what it sends, or drag from it to a card."
+		if f.is_empty():
+			return "Sending."
+		match f[1]:
+			"no link out": return "Drag from it to %s." % ("a Market or the Town Hall" if n.good == "all" else "a card that needs this")
+			"saving up": return "The Town Hall starts once storage has all it needs for this level."
+			"keeping it": return "It only sends what doesn't fit in storage, and there is still room." if n.keep == 1.0 else "It leaves storage half full, and there isn't more than that."
+		return "None left in storage."
 	if is_hall(n.kind) and takes(n).is_empty():
 		return "As grand as it gets."
 	if is_shop(n.kind):
 		if not f.is_empty():
 			return "Nothing to sell yet. Link a card to it." if f[0] == "in" else "Selling as much as it can. Upgrade it to sell more."
-		return "It could sell more. Link more goods to it%s." % (", or pick some to sell in the Goods tab" if links.any(func(l): return l.b == n.id and l.has("sell")) else "")
+		return "It could sell more. Link more goods to it, or an Export."
 	if not f.is_empty() and f[0] == "in" and not has_input(n, f[2]):
 		return "Stopped. Link a card that makes %s." % ("ore" if is_forge(n.kind) and ORES.has(f[2]) else ITEMS[f[2]][0])
 	if not is_hall(n.kind) and not links.any(func(l): return l.a == n.id):
-		return "Stopped. Its %s have nowhere to go: link it to a card that uses them, a Storehouse or a shop." % ITEMS[CARDS[n.kind].out][0] if ITEMS[CARDS[n.kind].out][0].ends_with("s") else "Stopped. Its %s has nowhere to go: link it to a card that uses it, a Storehouse or a shop." % ITEMS[CARDS[n.kind].out][0]
+		return "Stopped. Its %s have nowhere to go: link it to a card that uses them, an Import or a shop." % ITEMS[CARDS[n.kind].out][0] if ITEMS[CARDS[n.kind].out][0].ends_with("s") else "Stopped. Its %s has nowhere to go: link it to a card that uses it, an Import or a shop." % ITEMS[CARDS[n.kind].out][0]
 	if is_hall(n.kind) and hall_waits() and (f.is_empty() or f[0] == "out"):
 		var left := hall_left()
 		var big: Array = left.keys().filter(func(g): return left[g] > holds() + 0.01)
 		if not big.is_empty():
-			return "Waiting. It needs more %s than your Storehouse can hold: upgrade the Storehouse, or link a card straight to the Town Hall." % ITEMS[big[0]][0]
-		return "Waiting. It starts once your Storehouse has all it needs for this level."
+			return "Waiting. It needs more %s than you have room for: upgrade an Import, or link a card straight to the Town Hall." % ITEMS[big[0]][0]
+		var shy: Array = left.keys().filter(func(g): return left[g] > holds() * (1.0 - hall_keeps(g)) + 0.01)
+		if not shy.is_empty():
+			return "Waiting. Its Export keeps too much %s back. Set the Export to send everything." % ITEMS[shy[0]][0]
+		return "Waiting. It starts once storage has all it needs for this level."
 	if is_hall(n.kind) and busy(n) >= FLAT_OUT:
 		return "It gets all it needs."
 	if busy(n) >= FLAT_OUT:
@@ -931,7 +1054,10 @@ func state(n: Dictionary) -> String:
 	if f[0] == "in":
 		var c := culprit(n)
 		if flags.has(c.id) and links.any(func(l): return l.b == c.id and l.has("g") and l.g == flags[c.id][2]):
-			return "Working at %d%% speed. The Storehouse is out of %s: make more." % [pct, ITEMS[flags[c.id][2]][0]]
+			var g: String = flags[c.id][2]
+			if stock.get(g, 0.0) > 0.01:
+				return "Working at %d%% speed. The Export is keeping %s back." % [pct, ITEMS[g][0]]
+			return "Working at %d%% speed. Storage is out of %s: make more." % [pct, ITEMS[g][0]]
 		var what: String = CARDS[c.kind].name
 		return "Working at %d%% speed. To fix it, " % pct + ("see what the %s is missing." % what if flags.has(c.id) else "upgrade the %s or add another." % what)
 	return "Working at %d%% speed. What it's linked to doesn't need more right now." % pct
@@ -964,6 +1090,14 @@ func step(dt: float) -> void:
 			continue
 		var was: float = stock.get(g, 0.0)
 		stock[g] = clampf(was + gain * dt, 0.0, maxf(most, was))
+		for mark in _floors.get(g, {}):   # stop on the mark an Export keeps, not past it
+			var before := signi(int(was > mark)) - signi(int(was < mark))
+			var after := signi(int(stock[g] > mark)) - signi(int(stock[g] < mark))
+			var near: bool = absf(was - mark) <= maxf(0.0011, mark * 1e-9)
+			if before * after < 0 and not near:
+				stock[g] = mark
+			if near != (_side_of(g, mark) == 0):
+				dirty = true
 		if (stock[g] >= most - 0.001) != (was >= most - 0.001) or (stock[g] <= 0.001) != (was <= 0.001):
 			dirty = true   # full or empty now: goods run differently
 	_check_hall()
@@ -1019,6 +1153,9 @@ func next_change() -> float:
 			t = minf(t, (most - have) / gain)
 		elif gain < -1e-9 and have > 0.001:
 			t = minf(t, have / -gain)
+		for mark in _floors.get(g, {}):
+			if absf(gain) > 1e-9 and _side_of(g, mark) != 0 and (mark - have) / gain > 0.0:
+				t = minf(t, (mark - have) / gain)
 	for n in nodes:
 		if is_hall(n.kind) and run.get(n.id, 0.0) > 0.0:
 			t = minf(t, (hall_time() - hall_work) / run[n.id])
@@ -1053,17 +1190,21 @@ func tidy() -> void:
 	for n in order:
 		var d := 0
 		for l in links:
-			if l.b == n.id and not l.has("g"):
+			if l.b == n.id:
 				d = maxi(d, depth.get(l.a, 0) + 1)
 		depth[n.id] = d
 	# a maker stands just above its first user, so wires stay short
 	for i in range(order.size() - 1, -1, -1):
 		var low := 999
 		for l in links:
-			if l.a == order[i].id and not l.has("g"):
+			if l.a == order[i].id:
 				low = mini(low, depth[l.b] - 1)
 		if low < 999:
 			depth[order[i].id] = maxi(depth[order[i].id], low)
+	for n in order.filter(func(x): return is_export(x.kind)):   # just above what it feeds
+		var to := links.filter(func(l): return l.a == n.id).map(func(l): return depth[l.b])
+		if not to.is_empty():
+			depth[n.id] = maxi(0, to.min() - 1)
 	for n in order:
 		rows.get_or_add(depth[n.id], []).append(n)
 	var step_x := SIZE.x + GRID
@@ -1094,8 +1235,8 @@ func tidy() -> void:
 # ---------------- saves ----------------
 
 func to_dict() -> Dictionary:
-	var ns := nodes.map(func(n): return {"id": n.id, "kind": n.kind, "x": n.pos.x, "y": n.pos.y, "tier": n.tier, "made": n.made, "left": n.left, "paid": n.paid, "goods": n.goods})
-	return {"v": 10, "nodes": ns, "links": links.duplicate(true), "stock": stock.duplicate(), "for_sale": for_sale.keys(), "hall": hall, "hall_work": hall_work, "hall_on": hall_on, "relics": relics.keys(),
+	var ns := nodes.map(func(n): return {"id": n.id, "kind": n.kind, "x": n.pos.x, "y": n.pos.y, "tier": n.tier, "made": n.made, "left": n.left, "paid": n.paid, "goods": n.goods, "good": n.get("good", ""), "keep": n.get("keep", 0.0)})
+	return {"v": 11, "nodes": ns, "links": links.duplicate(true), "stock": stock.duplicate(), "hall": hall, "hall_work": hall_work, "hall_on": hall_on, "relics": relics.keys(),
 		"credits": credits, "played": played, "guide": guide, "next_id": _next}
 
 
@@ -1113,9 +1254,6 @@ func from_dict(d: Dictionary) -> void:
 	for g in d.get("stock", {}):
 		if ITEMS.has(g):
 			stock[g] = float(d.stock[g])
-	for g in d.get("for_sale", []):
-		if ITEMS.has(g):
-			for_sale[g] = true
 	if v < 10:
 		_hall_from_levels(d, v)
 	for r in d.get("relics", []):
@@ -1143,19 +1281,26 @@ func from_dict(d: Dictionary) -> void:
 			paid += old_price(kind, t)
 		m.paid = float(n.get("paid", paid))
 		m.goods = n.get("goods", {})
+		if is_export(kind):
+			m.good = str(n.get("good", ""))
+			m.keep = float(n.get("keep", 0.0))
 		nodes.append(m)
 		_by_id[m.id] = m
 		_next = maxi(_next, m.id + 1)
+	_next = maxi(_next, int(d.get("next_id", 1)))
 	for l in d.get("links", []):
 		_next = maxi(_next, int(l.id) + 1)
+	for l in d.get("links", []):
+		if v < 11 and _by_id.has(int(l.a)) and _by_id.has(int(l.b)) and is_store(_by_id[int(l.a)].kind):
+			_split_store(l, d)
+			continue
 		if _by_id.has(int(l.a)) and _by_id.has(int(l.b)) and cant_link(_by_id[int(l.a)], _by_id[int(l.b)]) == "":
 			var fresh := {"id": int(l.id), "a": int(l.a), "b": int(l.b)}
 			if l.has("g"):
 				fresh.g = l.g
-			if l.has("sell"):
-				fresh.sell = true
+			if l.has("all"):
+				fresh.all = true
 			links.append(fresh)
-	_next = maxi(_next, int(d.get("next_id", 1)))
 	dirty = true
 	if v < 10 and not nodes.is_empty():   # boards from before there was a pile
 		var low: Vector2 = nodes[0].pos
@@ -1169,6 +1314,50 @@ func from_dict(d: Dictionary) -> void:
 		if nodes.is_empty():
 			start()
 		tidy()
+
+
+## Before 11 a Storehouse also gave goods out. Its links out come from Exports now.
+func _split_store(l: Dictionary, d: Dictionary) -> void:
+	var to: Dictionary = _by_id[int(l.b)]
+	var goods := []    # [what it sends, how much it keeps]
+	if l.has("g"):
+		goods = [[l.g, 0.0]]
+		if is_hall(to.kind):   # linked for all it wants: it can go on that way at every level
+			var given: Array = d.links.filter(func(x): return int(x.b) == to.id and x.has("g")).map(func(x): return x.g)
+			if hall_takes().keys().all(func(g): return g in given):
+				goods = [["all", 0.0]]
+	else:
+		goods = d.get("for_sale", []).filter(func(g): return ITEMS.has(g)).map(func(g): return [g, 0.0]) + [["all", 1.0]]
+	for x in goods:
+		var from = null
+		for n in nodes:
+			if is_export(n.kind) and n.good == x[0] and n.keep == x[1] and (x[0] != "all" or not links.any(func(y): return y.a == n.id and y.b != to.id)):
+				from = n
+		if from == null:
+			from = add("export", free_spot(to.pos + Vector2(-150, -120)))
+			from.good = x[0]
+			from.keep = x[1]
+			from.paid = 0.0
+		link(from, to)
+
+
+## The nearest spot on the grid where a card fits.
+func free_spot(near: Vector2, skip = null) -> Vector2:
+	var c := near.snapped(Vector2(GRID, GRID))
+	for ring in 60:
+		var best = null
+		for x in range(-ring, ring + 1):
+			for y in range(-ring, ring + 1):
+				if maxi(absi(x), absi(y)) != ring:
+					continue
+				var p := c + Vector2(x, y) * GRID
+				if nodes.any(func(n): return n != skip and Rect2(n.pos, SIZE).grow(GRID * 0.5).intersects(Rect2(p, SIZE))):
+					continue
+				if best == null or p.distance_to(near) < best.distance_to(near):
+					best = p
+		if best != null:
+			return best
+	return c
 
 
 ## The price of a building that is gone, at what its size costs now.

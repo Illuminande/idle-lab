@@ -67,7 +67,7 @@ func next_in(lab) -> float:
 	for x in wanted(lab).slice(0, 4):
 		least = minf(least, maxf(x.left, lab.wait_for(lab.up_cost(x))))
 	for k in Lab.CARDS:
-		if lab.open(k) and one(lab, k) == null:
+		if k != "export" and lab.open(k) and one(lab, k) == null:
 			least = minf(least, lab.wait_for(lab.goods_for(k), lab.cost(k)))
 	return least
 
@@ -125,7 +125,7 @@ func root(lab, n):
 
 func play(lab) -> void:
 	for k in Lab.CARDS:
-		if lab.open(k) and one(lab, k) == null and lab.buy(k, Vector2.ZERO) != null:
+		if k != "export" and lab.open(k) and one(lab, k) == null and lab.buy(k, Vector2.ZERO) != null:
 			wire(lab)
 			taps += 3
 	for i in 60:

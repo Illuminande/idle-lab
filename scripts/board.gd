@@ -35,6 +35,7 @@ var awake := 2.0
 var page := ""               # "", "relics", "menu"
 var chosen = null            # id of the card whose panel is open
 var sure := false            # sell was pressed once
+var picking = null           # id of the Export that is getting another good
 var notice := []             # lines of a message box, or nothing
 var picked = null            # id of the wire showing its remove button
 var picked_at := Vector2.ZERO
@@ -168,7 +169,7 @@ func port_at(p: Vector2) -> Dictionary:
 
 ## Can links go out of this card?
 static func sends(n: Dictionary) -> bool:
-	return not Lab.is_shop(n.kind) and not Lab.is_hall(n.kind)
+	return not Lab.is_sink(n.kind) and not Lab.is_hall(n.kind)
 
 
 func wire_at(p: Vector2):
@@ -187,22 +188,7 @@ func wire_at(p: Vector2):
 
 ## The nearest spot on the grid where a card fits.
 func free_spot(near: Vector2, skip = null) -> Vector2:
-	var g := Lab.GRID
-	var c := near.snapped(Vector2(g, g))
-	for ring in 60:
-		var best = null
-		for x in range(-ring, ring + 1):
-			for y in range(-ring, ring + 1):
-				if maxi(absi(x), absi(y)) != ring:
-					continue
-				var p := c + Vector2(x, y) * g
-				if lab.nodes.any(func(n): return n != skip and Rect2(n.pos, CARD).grow(g * 0.5).intersects(Rect2(p, CARD))):
-					continue
-				if best == null or p.distance_to(near) < best.distance_to(near):
-					best = p
-		if best != null:
-			return best
-	return c
+	return lab.free_spot(near, skip)
 
 
 # ---------------- wires ----------------
@@ -263,7 +249,7 @@ func lay_wires() -> void:
 
 
 ## The best way from one card to another. `from` is the id of the card it leaves, or -1 for
-## a link still in the hand, which nothing gets in the way of. `good` is set for a link out of a Storehouse.
+## a link still in the hand, which nothing gets in the way of. `good` is set for a link out of an Export.
 func route(a: Rect2, b: Rect2, from := -1, good := "") -> PackedVector2Array:
 	var best := [INF, PackedVector2Array(), 1.0]   # the last is how much cheaper a shared line can get
 	var walls := []      # cards that could be in the way

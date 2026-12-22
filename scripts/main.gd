@@ -15,8 +15,8 @@ const GUIDE := ["Drag from the bottom of the Copper Mine to the Forge.",
 	"Now from the bottom of the Forge to the Market. That brings in coins for new cards.",
 	"Drag a Forest up from the tray.",
 	"Then a Carpenter. Link the Forest to it.",
-	"Link the Forge and the Carpenter to the Storehouse. What they make piles up there.",
-	"Tap a card and upgrade it. That takes goods out of the Storehouse.",
+	"Link the Forge and the Carpenter to the Import. What they make goes into storage.",
+	"Tap a card and upgrade it. That takes goods out of storage.",
 	"Link the Forge and the Carpenter to the Town Hall. Each level it grows opens new cards."]
 
 var font: Font
@@ -74,6 +74,7 @@ func _notification(what: int) -> void:
 				asking = ""
 			elif chosen != null or page != "":
 				chosen = null
+				picking = null
 				page = ""
 			else:
 				save_game()
@@ -112,8 +113,11 @@ func load_game() -> void:
 		lab.from_dict(d.lab)
 		_catch_up(now() - float(d.get("saved_at", now())))
 		if int(d.lab.get("v", 1)) < 10:
-			notice = ([] if notice.is_empty() else notice + ["* * *"]) + ["What's new", "Goods pile up in a Storehouse now, and you build and upgrade with them.",
+			notice = ([] if notice.is_empty() else notice + ["* * *"]) + ["What's new", "Cards linked to an Import fill your storage, and you build and upgrade with those goods. An Export sends them back out.",
 				"Skill levels are gone. The Town Hall takes goods to grow, and each level opens new cards. Yours starts at level %d." % lab.hall]
+		elif int(d.lab.v) < 11:
+			notice = ([] if notice.is_empty() else notice + ["* * *"]) + ["What's new", "The Storehouse is split in two. Goods go into storage through an Import, and come out through an Export.",
+				"Yours are now Imports. Links that came out of them start at new Exports, so your board keeps working.", "Tap an Export to pick what it sends and how much to keep."]
 	fit()
 
 
@@ -227,7 +231,7 @@ func missing(need: Dictionary, coins := 0.0) -> String:
 ## When there will be enough, or why there won't.
 func until(need: Dictionary, coins := 0.0) -> String:
 	if need.values().any(func(v): return v > lab.holds()):
-		return "More than the Storehouse holds"
+		return "More than you have room for"
 	var t: float = lab.wait_for(need, coins)
 	if t < INF:
 		return "Enough in %s" % span(t)
@@ -286,6 +290,7 @@ func act(what: String, arg = null) -> void:
 	match what:
 		"tab":
 			page = arg
+			picking = null
 			chosen = null
 			picked = null
 		"skill":
@@ -316,11 +321,19 @@ func act(what: String, arg = null) -> void:
 			chosen = null
 		"fit":
 			fit()
-		"sale":
-			lab.toggle_sale(arg)
+		"pick":
+			picking = chosen
+			page = "goods"
+		"good":
+			lab.set_good(lab.node_by_id(picking), arg)
+			picking = null
+			page = ""
+			said.clear()
 			_buzz()
-			if lab.for_sale.has(arg) and not lab.links.any(func(l): return l.has("sell")):
-				say("Now drag a link from a Storehouse to a Market.", GOLD, 4.0)
+		"keep":
+			lab.set_keep(lab.node_by_id(chosen), arg)
+			said.clear()
+			_buzz()
 		"cut":
 			lab.unlink(picked)
 			picked = null
@@ -419,7 +432,7 @@ func button(r: Rect2, what: String, arg = null) -> void:
 
 
 static func tint(kind: String) -> Color:
-	return Color(ITEMS[CARDS[kind].out][2]) if CARDS[kind].out != "" else Color("#d9b86a") if Lab.is_store(kind) else Color(Lab.SKILLS.uploading.col)
+	return Color(ITEMS[CARDS[kind].out][2]) if CARDS[kind].out != "" else Color("#d9b86a") if Lab.is_store(kind) or Lab.is_export(kind) else Color(Lab.SKILLS.uploading.col)
 
 
 ## A rounded box, kept so each look is only made once.
@@ -444,7 +457,7 @@ func sales(n: Dictionary) -> Array:
 	var sum := {}
 	for l in lab.links:
 		if l.b == n.id:
-			var each: Dictionary = lab.sold.get(l.id, {}) if l.has("sell") else {good_of(l): lab.carry.get(l.id, 0.0)}
+			var each: Dictionary = lab.sold.get(l.id, {}) if l.has("all") else {good_of(l): lab.carry.get(l.id, 0.0)}
 			for g in each:
 				sum[g] = sum.get(g, 0.0) + each[g] * ITEMS[g][1] * CARDS[n.kind].pay * (1.0 + lab.fx("pay"))
 	var out := sum.keys().map(func(g): return [g, sum[g]])
@@ -477,11 +490,18 @@ func card_rows(kind: String, flag: Array, n: Dictionary, open_forge: bool) -> Ar
 			rows.append(["", "and %d more" % (most.size() - 2), "", DIM])
 		if rows.is_empty():
 			rows.append(["", "keeps any goods", "", DIM])
+	elif Lab.is_export(kind):
+		if n.is_empty() or n.good == "":
+			rows.append(["", "sends goods out", "", DIM])
+		else:
+			rows.append(["", "all goods", "", TEXT] if n.good == "all" else [n.good, "", fmt(floorf(lab.stock.get(n.good, 0.0))), TEXT])
+			if n.keep > 0.0:
+				rows.append(["", "only extra" if n.keep == 1.0 else "keeps half", "", DIM])
 	elif Lab.is_hall(kind):
 		var left: Dictionary = lab.hall_left() if not n.is_empty() and lab.hall_waits() else {}
 		for g in lab.hall_takes() if not n.is_empty() else []:
 			if left.has(g):   # saving up: what the pile has of what the level takes
-				var have: float = lab.stock.get(g, 0.0)
+				var have: float = lab.hall_has(g)
 				rows.append([g, "", "%s/%s" % [fmt(floorf(have)), fmt(ceilf(left[g]))], TEXT if have >= left[g] - 0.01 else BAD])
 				continue
 			var short: bool = not lab.has_input(n, g) or (lab.gets(n, g) < lab.needs(n, g) * Lab.FLAT_OUT)
@@ -539,12 +559,14 @@ func card(at: Vector2, kind: String, line: String, line_col: Color, dim := false
 	var pic := Vector2(art.get_center().x - big * 0.5, art.end.y - 4 - big if head > 0 or art.size.y < 72 else art.get_center().y - big * 0.5 + 2)
 	if busy > 0.01 and n.get("left", 0.0) <= 0.0:
 		pic.y -= absf(sin(clock * 2.5 + at.x)) * 2.0
-	icon(c.icon, pic + Vector2(3, 3), big, Color(0, 0, 0, 0.45 * fade))
-	icon(c.icon, pic, big, Color(tint(kind).lightened(0.3), fade))
+	var sends: String = n.get("good", "")   # an Export shows what it sends
+	var look: String = source[sends] if ITEMS.has(sends) else c.icon
+	icon(look, pic + Vector2(3, 3), big, Color(0, 0, 0, 0.45 * fade))
+	icon(look, pic, big, Color((Color(ITEMS[sends][2]) if ITEMS.has(sends) else tint(kind)).lightened(0.3), fade))
 	if not flag.is_empty():
 		draw_rect(Rect2(art.position, Vector2(art.size.x, 23)), BAD if flag[0] == "in" else FULL)
 		text(art.position + Vector2(4, 17), flag[1] if flag.size() < 5 else "low on %s" % flag[1], 16, BG, 1, art.size.x - 8, true)
-	if not n.is_empty():
+	if not n.is_empty() and not Lab.is_export(kind):
 		text(Vector2(art.position.x + 2, art.end.y - 5), "level" if Lab.is_hall(kind) else "size", 12, Color(TEXT, 0.75 * fade))
 		text(Vector2(art.position.x + 4, art.end.y - 5), str(lab.hall if Lab.is_hall(kind) else n.tier), 17, Color(TEXT, fade), 2, art.size.x - 5, true)
 	# the rows
@@ -583,7 +605,9 @@ func foot_word(kind: String, open_forge: bool, n: Dictionary) -> String:
 	if Lab.is_shop(kind):
 		return "coins"
 	if Lab.is_store(kind):
-		return "room, all stores" if lab.nodes.filter(func(m): return Lab.is_store(m.kind)).size() > 1 else "room for each"
+		return "room, shared" if lab.nodes.filter(func(m): return Lab.is_store(m.kind)).size() > 1 else "room for each"
+	if Lab.is_export(kind):
+		return "a minute" if n.get("good", "") in ["", "all"] else ITEMS[n.good][0]
 	if Lab.is_hall(kind):
 		return "to level %d" % (lab.hall + 1) if not lab.hall_takes().is_empty() else "finished"
 	return "bars" if open_forge else ITEMS[CARDS[kind].out][0]
@@ -607,6 +631,8 @@ func foot_line(n: Dictionary) -> String:
 func foot_fill(n: Dictionary) -> float:
 	if Lab.is_hall(n.kind):
 		return lab.hall_work / lab.hall_time() if not lab.hall_takes().is_empty() else 1.0
+	if Lab.is_export(n.kind):
+		return clampf(lab.stock.get(n.good, 0.0) / maxf(lab.holds(), 1.0), 0.0, 1.0)
 	if Lab.is_store(n.kind):
 		return clampf(lab.stock.values().max() / lab.holds(), 0.0, 1.0) if not lab.stock.is_empty() else 0.0
 	return lab.busy(n)
@@ -672,8 +698,8 @@ func _board() -> void:
 			_node(n)
 	if mode == "wire" and moved:
 		var to = wire_target(finger) if finger.y < low() else null
-		var good: String = CARDS[held.kind].out
-		if Lab.is_store(held.kind) and to and lab.cant_link(held, to) == "":
+		var good := Lab.out_of(held)
+		if Lab.is_export(held.kind) and held.good == "" and to and not Lab.is_shop(to.kind) and not Lab.is_hall(to.kind) and lab.cant_link(held, to) == "":
 			good = lab._from_pile(to)
 		var col := Color(ITEMS[good][2]) if good != "" else TEXT
 		var goal := Rect2(to.pos, CARD) if to and lab.cant_link(held, to) == "" else Rect2(world(finger), Vector2.ZERO)
@@ -753,7 +779,7 @@ func _guide() -> void:
 		5:
 			if chosen == null:
 				for n in lab.nodes:
-					if not Lab.is_hall(n.kind) and n.left <= 0.0 and lab.has_goods(lab.up_cost(n)):
+					if not Lab.is_hall(n.kind) and not Lab.is_export(n.kind) and n.left <= 0.0 and lab.has_goods(lab.up_cost(n)):
 						draw_rect(Rect2(screen(n.pos), CARD * zoom).grow(6 + 4 * sin(clock * 5.0)), GOLD, false, 4.0)
 	if a != Vector2.INF:
 		var t := fposmod(clock * 0.6, 1.0)
@@ -792,7 +818,9 @@ static func recipe(kind: String) -> String:
 	if c.has("pay"):
 		return "Sells any goods, the most valuable first%s." % ("" if c.pay == 1.0 else ", for %s times the normal price" % c.pay)
 	if kind == "store":
-		return "Keeps what you make, to build and upgrade with. All Storehouses share one pile. Link one to a Market to sell what doesn't fit, or goods you pick in the Goods tab."
+		return "Puts goods into storage, to build and upgrade with. All Imports share it, and each adds room."
+	if kind == "export":
+		return "Sends goods out of storage to cards, a Market or the Town Hall."
 	if kind == "hall":
 		return "Grows while it gets these goods. Each level opens cards, and makes every card 8% faster."
 	if c["in"].is_empty():
@@ -871,7 +899,7 @@ func _panel() -> void:
 			if not lab.has_input(n, g):
 				lines.append(["%s: not linked, needs %s/min" % [good, need], BAD])
 			elif left.has(g):
-				var have: float = lab.stock.get(g, 0.0)
+				var have: float = lab.hall_has(g)
 				lines.append(["%s: %s of %s stored" % [good, fmt(floorf(have)), fmt(ceilf(left[g]))], DIM if have >= left[g] - 0.01 else BAD])
 			elif lab.busy(n) >= Lab.FLAT_OUT:
 				lines.append(["%s: gets the %s/min it needs" % [good, need], DIM])
@@ -887,6 +915,10 @@ func _panel() -> void:
 	for s in [Vector2(12, 12), Vector2(12, -12)]:
 		draw_line(x.get_center() - s, x.get_center() + s, DIM, 4.0)
 	button(x, "close")
+	if Lab.is_export(n.kind):
+		_export_foot(y, n)
+		_sell_button(y, n)
+		return
 	if Lab.is_hall(n.kind):
 		_hall_foot(Rect2(24, y + 308, vs.x - 48, 102), n)
 		return
@@ -907,6 +939,31 @@ func _panel() -> void:
 	else:
 		box(up, FACE)
 		text(up.position + Vector2(10, 60), "As big as it gets", 26, DIM, 1, up.size.x - 20)
+	_sell_button(y, n)
+
+
+## What an Export sends, and how much it leaves in storage.
+func _export_foot(y: float, n: Dictionary) -> void:
+	var r := Rect2(24, y + 232, vs.x - 48, 60)
+	box(r, FACE)
+	text(r.position + Vector2(16, 39), "Sends", 22, DIM)
+	if ITEMS.has(n.good):
+		icon(source[n.good], r.position + Vector2(96, 14), 32, Color(ITEMS[n.good][2]))
+	text(r.position + Vector2(138 if ITEMS.has(n.good) else 96, 39), "all goods" if n.good == "all" else ITEMS[n.good][0] if n.good != "" else "nothing yet", 24, TEXT, 0, r.size.x - 280, true)
+	text(r.position + Vector2(0, 39), "Change" if n.good != "" else "Pick", 24, GOLD, 2, r.size.x - 16, true)
+	button(r, "pick")
+	var w := (vs.x - 254 - 16) / 3.0
+	for i in 3:
+		var keep: float = [0.0, 0.5, 1.0][i]
+		var on: bool = n.keep == keep
+		var b := Rect2(24 + i * (w + 8), y + 308, w, 102)
+		box(b, GOLD if on else FACE)
+		text(b.position + Vector2(4, 44), ["Send all", "Keep half", "Only extra"][i], 24, BG if on else TEXT, 1, w - 8, true)
+		text(b.position + Vector2(4, 76), ["down to 0", "in storage", "when full"][i], 18, BG if on else DIM, 1, w - 8)
+		button(b, "keep", keep)
+
+
+func _sell_button(y: float, n: Dictionary) -> void:
 	var sl := Rect2(vs.x - 214, y + 308, 190, 102)
 	box(sl, BAD if sure else FACE)
 	text(sl.position + Vector2(8, 44), "Sure?" if sure else "Sell", 28, BG if sure else TEXT, 1, sl.size.x - 16, true)
@@ -931,12 +988,15 @@ func _hall_foot(r: Rect2, n: Dictionary) -> void:
 
 func _goods() -> void:
 	var y := top() + 50
-	text(Vector2(24, y), "Your Storehouse%s" % ("s" if lab.nodes.filter(func(n): return Lab.is_store(n.kind)).size() > 1 else ""), 30, TEXT, 0, -1, true)
-	text(Vector2(24, y + 36), "Room for %s of each. Tap goods to sell them at a linked Market." % fmt(lab.holds()), 22, DIM, 0, vs.x - 48)
+	var asks: bool = picking != null and lab.node_by_id(picking) != null
+	text(Vector2(24, y), "What should this Export send?" if asks else "Your storage", 30, TEXT, 0, -1, true)
+	text(Vector2(24, y + 36), "Tap one." if asks else "Room for %s of each. Upgrade an Import, or build another, for more." % fmt(lab.holds()), 22, DIM, 0, vs.x - 48)
 	y += 62
-	var ks := ITEMS.keys().filter(func(g): return lab.stock.get(g, 0.0) >= 1.0 or lab.into.get(g, 0.0) > 0.0 or lab.off.get(g, 0.0) > 0.0)
+	var ks := ITEMS.keys().filter(func(g): return lab.stock.get(g, 0.0) >= 1.0 or lab.into.get(g, 0.0) > 0.0 or lab.off.get(g, 0.0) > 0.0 or (asks and lab.nodes.any(func(n): return CARDS[n.kind].out == g)))
+	if asks:
+		ks.push_front("all")
 	if ks.is_empty():
-		text(Vector2(24, y + 40), "Nothing yet. Link cards to a Storehouse.", 24, TEXT, 0, vs.x - 48)
+		text(Vector2(24, y + 40), "Nothing yet. Link cards to an Import.", 24, TEXT, 0, vs.x - 48)
 		return
 	var h := minf(84.0, (nav_y() - y - 10) / ceilf(ks.size() / 2.0))
 	var w := (vs.x - 50) * 0.5
@@ -945,14 +1005,18 @@ func _goods() -> void:
 		var g: String = ks[i]
 		var at := Vector2(20 + (i % 2) * (w + 10), y + floori(i / 2.0) * h)
 		var r := Rect2(at, Vector2(w, h - 6))
+		if asks:
+			button(r, "good", g)
+		if g == "all":
+			draw_rect(r, SHEET)
+			text(at + Vector2(16, h * 0.4), "All goods", 20, TEXT, 0, w - 32, true)
+			text(at + Vector2(16, h * 0.76), "to a Market or the Town Hall", 18, DIM, 0, w - 32)
+			continue
 		var have: float = lab.stock.get(g, 0.0)
 		var gain: float = (lab.into.get(g, 0.0) - lab.off.get(g, 0.0)) * 60.0
 		var col := Color(ITEMS[g][2])
 		draw_rect(r, SHEET)
 		draw_rect(Rect2(at, Vector2(w * clampf(have / most, 0.0, 1.0), h - 6)), Color(col, 0.22))
-		if lab.for_sale.has(g):
-			draw_rect(r, GOLD, false, 3.0)
-		button(r, "sale", g)
 		var big := minf(40.0, h - 14)
 		icon(source[g], at + Vector2(10, (h - 6 - big) * 0.5), big, col)
 		var left := at.x + big + 22
@@ -960,8 +1024,6 @@ func _goods() -> void:
 		if h >= 56:
 			text(Vector2(left, at.y + h * 0.4), ITEMS[g][0], 20, TEXT, 0, wide * 0.6)
 			text(Vector2(left, at.y + h * 0.4), fmt(floorf(have)), 22, TEXT, 2, wide, true)
-			if lab.for_sale.has(g):
-				text(Vector2(left, at.y + h * 0.76), "selling", 18, GOLD, 0, wide * 0.5)
 			text(Vector2(left, at.y + h * 0.76), "full" if lab.is_full(g) and gain >= 0.0 else "%s%s/min" % ["+" if gain >= 0.0 else "-", fmt(absf(gain))], 18, FULL if lab.is_full(g) else BAD if gain < 0.0 else DIM, 2, wide)
 		else:
 			text(Vector2(left, at.y + h * 0.58), ITEMS[g][0], 17, TEXT, 0, wide * 0.5)
