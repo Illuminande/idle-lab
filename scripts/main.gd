@@ -112,6 +112,10 @@ func load_game() -> void:
 		elif int(d.lab.v) < 11:
 			notice = ([] if notice.is_empty() else notice + ["* * *"]) + ["What's new", "The Storehouse is split in two. Goods go into storage through an Import, and come out through an Export.",
 				"Yours are now Imports. Links that came out of them start at new Exports, so your board keeps working.", "Tap an Export to pick what it sends and how much to keep."]
+		if int(d.lab.get("v", 1)) < 12:
+			notice = ([] if notice.is_empty() else notice + ["* * *"]) + ["Rows", "Cards have a size limit now. It goes up as the Town Hall grows.",
+				"Strap a copy to a card and the whole row can get 2 sizes bigger. 4 together have no limit.",
+				"One tap upgrades the whole row. A copy always costs the same coins as the first.", "Cards already past the limit keep their size, and the Town Hall grows faster."]
 	fit()
 
 
@@ -583,8 +587,8 @@ func card(at: Vector2, kind: String, line: String, line_col: Color, dim := false
 	var foot := at + Vector2(12, CARD.y - FOOT - 1)
 	draw_rect(Rect2(foot, Vector2(CARD.x - 24, 3)), Color(INK, 0.18 * fade))
 	if n.get("left", 0.0) > 0.0:
-		draw_rect(Rect2(foot, Vector2((CARD.x - 24) * clampf(1.0 - n.left / lab.time_to_build(n.tier), 0.0, 1.0), 3)), WAX)
-		text(at + Vector2(9, CARD.y - FOOT + 12), "size %d in %s" % [n.tier + 1, span(n.left)], 13, WAX, 1, CARD.x - 18)
+		draw_rect(Rect2(foot, Vector2((CARD.x - 24) * clampf(1.0 - n.left / lab.time_to_build(n.get("to", n.tier + 1) - 1), 0.0, 1.0), 3)), WAX)
+		text(at + Vector2(9, CARD.y - FOOT + 12), "size %d in %s" % [n.get("to", n.tier + 1), span(n.left)], 13, WAX, 1, CARD.x - 18)
 	else:
 		if busy > 0.01:
 			draw_rect(Rect2(foot, Vector2((CARD.x - 24) * busy, 3)), ink)
@@ -824,7 +828,7 @@ func _guide() -> void:
 		5:
 			if chosen == null:
 				for n in lab.nodes:
-					if not Lab.is_hall(n.kind) and not Lab.is_export(n.kind) and n.left <= 0.0 and lab.has_goods(lab.up_cost(n)):
+					if lab.can_grow(n) and lab.building(n) == null and lab.has_goods(lab.up_cost(n)):
 						draw_rect(Rect2(screen(n.pos), CARD * zoom).grow(6 + 4 * sin(clock * 5.0)), GOLD, false, 4.0)
 	if a != Vector2.INF:
 		var t := fposmod(clock * 0.6, 1.0)
@@ -968,22 +972,32 @@ func _panel() -> void:
 		_hall_foot(Rect2(24, y + 308, vs.x - 48, 102), n)
 		return
 	var up := Rect2(24, y + 308, vs.x - 254, 102)
-	if n.left > 0.0:
+	var busy = lab.building(n)
+	if busy != null:
 		box(up, FACE)
-		text(up.position + Vector2(10, 44), "Building size %d" % (n.tier + 1), 28, TEXT, 1, up.size.x - 20, true)
-		text(up.position + Vector2(10, 78), "done in %s" % span(n.left), 22, GOLD, 1, up.size.x - 20)
-	elif n.tier < Lab.MAX_SIZE:
+		text(up.position + Vector2(10, 44), "Building size %d" % busy.get("to", busy.tier + 1), 28, TEXT, 1, up.size.x - 20, true)
+		text(up.position + Vector2(10, 78), "done in %s" % span(busy.left), 22, GOLD, 1, up.size.x - 20)
+	elif lab.can_grow(n):
+		var who: Array = lab.up_who(n)
+		var all: int = lab.row(n).size()
+		var to: int = lab.up_size(n)
+		var top: int = lab.limit(n)
 		var need: Dictionary = lab.up_cost(n)
 		var can: bool = lab.has_goods(need)
 		box(up, GOLD if can else FACE)
-		text(up.position + Vector2(10, 34), "Upgrade to size %d" % (n.tier + 1), 26, BG if can else DIM, 1, up.size.x - 20, true)
+		text(up.position + Vector2(10, 34), ("Bring %s up to size %d" % ["the small one" if who.size() == 1 else "%d small ones" % who.size(), to] if who.size() < all else ("Upgrade to size %d" % to if all == 1 else "Upgrade all %d to size %d" % [all, to]) + (" of %d" % top if top < Lab.MAX_SIZE else "")), 26, BG if can else DIM, 1, up.size.x - 20, true)
 		bill(up.position + Vector2(14, 63), up.size.x - 20, need, 20, can)
-		var gain := "Room grows to %s" % fmt(lab.holds() - Lab.holds_at(n.tier) + Lab.holds_at(n.tier + 1)) if Lab.is_store(n.kind) else "%s 50%% more" % ["Sells" if Lab.is_shop(n.kind) else "Makes"]
-		text(up.position + Vector2(10, 90), "%s. Takes %s" % [gain, span(lab.time_to_build(n.tier))] if can else until(need), 20, BG if can else DIM, 1, up.size.x - 20)
+		var gain := "Room grows to %s" % fmt(lab.holds() + who.size() * (Lab.holds_at(to) - Lab.holds_at(who[0].tier))) if Lab.is_store(n.kind) else "Catches up with the row" if who.size() < all else "%s 50%% more" % ["Sells" if Lab.is_shop(n.kind) else "Makes"]
+		text(up.position + Vector2(10, 90), "%s. Takes %s" % [gain, span(lab.time_to_build(to - 1))] if can else until(need), 20, BG if can else DIM, 1, up.size.x - 20)
 		button(up, "up")
 	else:
 		box(up, FACE)
-		text(up.position + Vector2(10, 60), "As big as it gets", 26, DIM, 1, up.size.x - 20)
+		if lab.row(n).size() >= Lab.FULL_ROW:
+			text(up.position + Vector2(10, 60), "As big as it gets", 26, DIM, 1, up.size.x - 20)
+		else:
+			text(up.position + Vector2(10, 34), "Size %d is the limit for now" % lab.limit(n), 26, TEXT, 1, up.size.x - 20, true)
+			text(up.position + Vector2(10, 63), "Strap another %s to it" % CARDS[n.kind].name, 20, GOLD, 1, up.size.x - 20)
+			text(up.position + Vector2(10, 90), "or grow the Town Hall", 20, DIM, 1, up.size.x - 20)
 	_sell_button(y, n)
 
 

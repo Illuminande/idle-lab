@@ -195,6 +195,35 @@ func run() -> void:
 	lab.solve()
 	check(lab.run[twin.id] > 0.0 or lab.run[forest.id] == 0.0, "and works through the other's links")
 	await shot("5c_strapped")
+	forest.tier = 3
+	twin.tier = 1
+	var pile: Dictionary = lab.stock.duplicate()
+	lab.stock.planks = 150.0
+	lab.stock.copper = 150.0
+	m.toast_t = 0.0
+	await tap(mid(twin))
+	await shot("5d_small")
+	await press("up")
+	check(twin.left > 0.0 and forest.left == 0.0 and twin.to == 3, "a small one catches up with its row")
+	twin.left = 0.0
+	twin.tier = 3
+	lab.stock.planks = 2000.0
+	lab.stock.copper = 2000.0
+	await shot("5e_row")
+	await press("up")
+	check(twin.left > 0.0 and forest.left > 0.0, "one tap upgrades the whole row")
+	await shot("5f_building")
+	for n in [twin, forest]:
+		n.left = 0.0
+		n.tier = 8
+	lab.hall = 1
+	await shot("5g_limit")
+	check(not m.hits.any(func(h): return h.act == "up"), "and at the limit there is nothing to tap")
+	lab.hall = 2
+	twin.tier = 1
+	forest.tier = 1
+	lab.stock = pile
+	await press("close")
 	lab.sell(twin)
 	m.fit()
 	await wait()

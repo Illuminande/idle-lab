@@ -657,7 +657,12 @@ func _release(p: Vector2) -> void:
 
 func _told_strap(n: Dictionary, was: int) -> void:
 	if lab.row(n).size() > was:
-		say("Strapped together. They share their links now.", TEXT)
+		var more := "They share their links now."
+		if lab.up_who(n).size() < lab.row(n).size():
+			more = "Tap one to bring it up to size %d." % lab.up_size(n)
+		elif lab.row(n).size() == Lab.FULL_ROW:
+			more = "A full row has no size limit."
+		say("Strapped together. " + more, TEXT)
 
 
 func _choose(n: Dictionary) -> void:

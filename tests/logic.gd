@@ -164,7 +164,7 @@ func _init() -> void:
 	fo.credits = 1.0e6
 	fo.hall = 4
 	var forge = fo.buy("smelter", Vector2.ZERO)
-	check(fo.cost("smelter") == 80.0 and fo.cost("iron_smelter") == 80.0, "every Forge is the same card to buy")
+	check(fo.cost("smelter") == 40.0 and fo.cost("iron_smelter") == 40.0, "every Forge is the same card to buy")
 	var cu: Dictionary = fo.add("copper_mine", Vector2.ZERO)
 	var fe: Dictionary = fo.add("iron_mine", Vector2.ZERO)
 	var ag: Dictionary = fo.add("silver_mine", Vector2.ZERO)
@@ -187,7 +187,7 @@ func _init() -> void:
 	var early = lab.buy("iron_mine", Vector2.ZERO)
 	check(early == null, "locked cards can't be bought")
 	var f = lab.buy("forest", Vector2(500, 0))
-	check(f != null and lab.credits == 970.0 and lab.cost("forest") == 60.0 and f.goods.is_empty(), "the first one takes only coins, and the next one costs more")
+	check(f != null and lab.credits == 970.0 and lab.cost("forest") == 30.0 and f.goods.is_empty(), "the first one takes only coins, and the next one costs as many")
 	var need := lab.goods_for("forest")
 	check(not need.is_empty() and lab.buy("forest", Vector2.ZERO) == null, "which takes goods too: %s" % [need])
 	check(not lab.upgrade(f), "no goods, no upgrade")
@@ -197,13 +197,13 @@ func _init() -> void:
 	lab.sell(f)
 	check(lab.credits == 1000.0 and lab.stock.planks == 100.0, "an unused card gives everything back")
 	var slow: Dictionary = lab.nodes[0]
-	slow.tier = 6
+	slow.tier = 5
 	lab.stock = {"planks": 1.0e6, "copper": 1.0e6}
 	check(lab.upgrade(slow), "a bigger one")
 	var mid := Lab.new()
 	mid.from_dict(JSON.parse_string(JSON.stringify(lab.to_dict())))
-	check(mid.nodes[0].left == Lab.build_time(6), "a half-built upgrade is saved")
-	check(mid.away(Lab.build_time(6) + 5.0).built == 1 and mid.nodes[0].tier == 7, "and finishes while away")
+	check(mid.nodes[0].left == Lab.build_time(5), "a half-built upgrade is saved")
+	check(mid.away(Lab.build_time(5) + 5.0).built == 1 and mid.nodes[0].tier == 6, "and finishes while away")
 	lab.step(10.0)
 	var c := lab.credits
 	var w := lab.worth(s)
@@ -225,7 +225,7 @@ func _init() -> void:
 	var before := Lab.new()
 	before.from_dict(bare)
 	check(before.hall == 16 and before.count("hall") == 1 and before.count("store") == 1 and before.nodes.size() == b.nodes.size() + 2, "a 2.3 save gets a Town Hall at level %d and an Import" % before.hall)
-	check(Lab.copy_cost("forest", 3) == 240.0 and Lab.copy_cost("forest", 4) == 960.0, "the first copies are cheap")
+	check(Lab.copy_cost("forest", 3) == 240.0 and Lab.copy_cost("forest", 4) == 960.0, "what copies cost before is still known")
 	var got := r.away(7200.0)
 	check(got.credits > 0.0 and near(got.credits, r.credits - 55.0), "time away pays")
 	r.tidy()
@@ -328,6 +328,7 @@ func _init() -> void:
 	town.set_keep(townx, 1.0)
 	check(town.state(townh).contains("keeps too much"), "or when the Export holds it all back")
 	_straps()
+	_limits()
 	print("DONE fails=", fails)
 	quit(fails)
 
@@ -481,3 +482,52 @@ func _tangle(from: int, to: int) -> void:
 				check(false, "seed %d an empty pile of %s gives %.3f" % [seed_, good, moved[good]])
 			if g.stock[good] == 1.0e9 and moved[good] > maxf(0.05 * g.into.get(good, 0.0), 0.2):
 				check(false, "seed %d a full pile of %s takes %.3f" % [seed_, good, moved[good]])
+
+
+func _limits() -> void:
+	print("-- limits and rows")
+	var g := Lab.new()
+	var side := Vector2(Lab.SIZE.x + Lab.GRID, 0)
+	g.add("store", Vector2(0, 3000)).tier = 40
+	for k in Lab.ITEMS:
+		g.stock[k] = 1.0e9
+	var a := g.add("mill", Vector2.ZERO)
+	var far := g.add("farm", Vector2(0, 900))
+	check(g.limit(a) == 3 and g.limit(far) == 6 and g.limit(g.nodes[0]) == Lab.MAX_SIZE, "a limit for each card, none for an Import")
+	a.tier = 3
+	check(not g.can_grow(a) and not g.upgrade(a), "a card stops at its limit")
+	g.hall = 5
+	check(g.can_grow(a) and g.limit(a) == 4, "the Town Hall raises it")
+	g.hall = 1
+	var b := g.add("mill", side)
+	check(g.limit(a) == 5 and g.can_grow(a) and g.up_size(a) == 3 and g.up_who(a) == [b], "a small copy catches up first")
+	var sum: float = Lab.up_price("mill", 1).values()[0] + Lab.up_price("mill", 2).values()[0]
+	check(near(g.up_cost(a).values()[0], sum), "for all the goods in between")
+	var had: float = g.stock[g.up_cost(a).keys()[0]]
+	check(g.upgrade(a) and a.left == 0.0 and near(b.left, Lab.build_time(2)) and near(had - g.stock[Lab.CARDS.mill.mats[0]], sum) and not g.upgrade(b), "one at a time")
+	var half := Lab.new()
+	half.from_dict(JSON.parse_string(JSON.stringify(g.to_dict())))
+	half.advance(200.0)
+	check(half.node_by_id(b.id).tier == 3 and half.node_by_id(b.id).left == 0.0, "a save keeps the size it is going to")
+	g.advance(200.0)
+	check(b.tier == 3 and g.up_who(b).size() == 2 and g.up_size(b) == 4 and near(g.up_cost(b).values()[0], 2.0 * Lab.up_price("mill", 3).values()[0]), "then both go up together, for twice the goods")
+	check(g.upgrade(b) and a.left > 0.0 and b.left > 0.0, "with one tap")
+	check(g.away(700.0).built == 2 and a.tier == 4 and b.tier == 4, "both are built while away")
+	a.tier = 5
+	b.tier = 5
+	check(not g.can_grow(a), "two stop two sizes later")
+	var c := g.add("mill", side * 2)
+	var d := g.add("mill", side * 3)
+	check(g.limit(a) == Lab.MAX_SIZE and g.up_who(a).size() == 2 and g.up_size(a) == 5, "four have no limit, but the small ones come first")
+	c.tier = 5
+	d.tier = 5
+	check(g.can_grow(d) and g.up_size(d) == 6 and g.up_who(d).size() == 4, "and then they all grow")
+	d.pos = Vector2(5000, 0)
+	g.moved()
+	d.tier = 9
+	check(not g.can_grow(d) and near(g.capacity(d), Lab.CARDS.mill.rate * pow(Lab.GROW, 8)), "one past its limit keeps its size")
+	check(g.cost("mill") == Lab.CARDS.mill.cost, "a copy costs what the first one did")
+	g.hall = 5
+	var early := g.hall_time()
+	g.hall = 20
+	check(early == Lab.HALL[4][0] * 3600.0 and near(g.hall_time(), Lab.HALL[19][0] * 3600.0 * Lab.HALL_SHORT), "later Town Hall levels are shorter")

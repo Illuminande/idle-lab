@@ -14,6 +14,11 @@ const MAX_SIZE := 200
 const COPY := 4.0            # each further card of a kind costs this much more
 const COPY_EARLY := 2.0      # but the first few are easier, for some room to play
 const COPY_EASY := 3
+## How big a card can get at each Town Hall level. One that takes no goods gets RAW_MORE.
+const LIMITS := [3, 3, 3, 3, 4, 4, 5, 6, 6, 7, 8, 9, 10, 11, 12, 14, 15, 16, 17, 18, 20, 21, 22, 24]
+const RAW_MORE := 3
+const ROW_MORE := 2          # and each copy strapped to it lets the whole row get this much bigger
+const FULL_ROW := 4          # this many together have no limit
 const GROW := 1.5           # what one upgrade does to a card's output
 ## An upgrade takes goods: as many as a card of the same size making them turns out in this
 ## many seconds. That climbs fast over the first sizes, and then slowly.
@@ -28,6 +33,8 @@ const HOLDS := 200.0         # of each good, in a size 1 Import
 const BUILD := [10, 30, 120, 600, 2700, 7200, 14400, 21600, 28800, 36000, 43200, 50400, 57600, 64800, 72000, 79200, 86400]
 ## The Town Hall takes goods like any other card, and grows while it gets them. For each
 ## level: hours to the next at full supply, then what it takes a minute.
+## The later levels go faster than the hours below say: from level 6 on they shrink, to this part of them at 14.
+const HALL_SHORT := 0.35
 const HALL := [
 	[0.05, {"planks": 24, "copper": 24}],
 	[0.3, {"flour": 40, "smoked": 20}],
@@ -98,6 +105,7 @@ var _by_id := {}
 var _next := 1
 var _fx := {}
 var _wants := {}
+var _got := {}            # what gets() and has_input() found, until the next solve
 var _rows := {}            # card id -> the cards strapped together with it, itself too, from the left
 
 
@@ -154,7 +162,7 @@ func hall_takes() -> Dictionary:
 
 
 func hall_time() -> float:
-	return HALL[hall - 1][0] * 3600.0 if hall <= HALL.size() else INF
+	return HALL[hall - 1][0] * 3600.0 * lerpf(1.0, HALL_SHORT, clampf((hall - 6) / 8.0, 0.0, 1.0)) if hall <= HALL.size() else INF
 
 
 ## The cards a level opens.
@@ -267,18 +275,75 @@ func count(kind: String) -> int:
 
 
 func cost(kind: String) -> float:
-	return copy_cost(sold_as(kind), count(kind))
+	return CARDS[sold_as(kind)].cost
 
 
-## The price when you already have this many.
+## What a card cost before 3.6, when you already had this many. For saves that don't say.
 static func copy_cost(kind: String, have: int) -> float:
 	if is_export(kind):   # you need one for each good, so they stay cheap
 		return CARDS[kind].cost
 	return CARDS[kind].cost * pow(COPY_EARLY, mini(have, COPY_EASY)) * pow(COPY, maxi(have - COPY_EASY, 0))
 
 
+## The cards strapped together get bigger together: one upgrade takes them all a size up.
+## A smaller one among them comes up to the others first, in one go.
+func up_who(n: Dictionary) -> Array:
+	var low := _low(n)
+	return row(n).filter(func(m): return m.tier == low)
+
+
+func up_size(n: Dictionary) -> int:
+	var low := _low(n)
+	var next := MAX_SIZE + 1
+	for m in row(n):
+		if m.tier > low:
+			next = mini(next, m.tier)
+	return next if next <= MAX_SIZE else low + 1
+
+
+func _low(n: Dictionary) -> int:
+	return row(n).reduce(func(least, m): return mini(least, m.tier), MAX_SIZE)
+
+
+## The biggest this card can get now, with what is strapped to it.
+func limit(n: Dictionary) -> int:
+	var many := row(n).size()
+	if is_sink(n.kind) or many >= FULL_ROW:
+		return MAX_SIZE
+	return LIMITS[mini(hall, LIMITS.size()) - 1] + (RAW_MORE if CARDS[n.kind]["in"].is_empty() else 0) + ROW_MORE * (many - 1)
+
+
+func can_grow(n: Dictionary) -> bool:
+	if is_hall(n.kind) or is_export(n.kind):
+		return false
+	return _low(n) < limit(n) or up_who(n).size() < row(n).size()
+
+
+## The one in its row that takes longest to build, or null.
+func building(n: Dictionary):
+	var best = null
+	for m in row(n):
+		if m.left > 0.0 and (best == null or m.left > best.left):
+			best = m
+	return best
+
+
 func up_cost(n: Dictionary) -> Dictionary:
-	return up_price(n.kind, n.tier)
+	var out := {}
+	var many := up_who(n).size()
+	var one := _up_goods(n.kind, _low(n), up_size(n))
+	for g in one:
+		out[g] = one[g] * many
+	return out
+
+
+static func _up_goods(kind: String, from: int, to: int) -> Dictionary:
+	var out := {}
+	for t in range(from, to):
+		var c := up_price(kind, t)
+		for g in c:
+			out[g] = out.get(g, 0.0) + c[g]
+	return out
 
 
 ## How many of a good one of its cards makes a second at size 1.
@@ -317,7 +382,7 @@ func goods_for(kind: String) -> Dictionary:
 	if c.hall == 1 and count(k) == 0:
 		return {}
 	var out := {}
-	var secs := clampf(15.0 * pow(1.4, c.lv - 1), 60.0, 9000.0) * NEW_GOODS * (1.0 + count(k))
+	var secs := clampf(15.0 * pow(1.4, c.lv - 1), 60.0, 9000.0) * NEW_GOODS
 	for g in c.mats:
 		out[g] = _neat(_pace(g) * secs)
 	return out
@@ -358,13 +423,17 @@ func buy(kind: String, pos: Vector2):
 
 
 func upgrade(n: Dictionary) -> bool:
-	if is_hall(n.kind) or is_export(n.kind) or n.tier >= MAX_SIZE or n.left > 0.0 or not has_goods(up_cost(n)):
+	if not can_grow(n) or building(n) != null or not has_goods(up_cost(n)):
 		return false
 	var need := up_cost(n)
 	_spend(need)
-	for g in need:
-		n.goods[g] = n.goods.get(g, 0.0) + need[g]
-	n.left = time_to_build(n.tier)
+	var who := up_who(n)
+	var to := up_size(n)
+	for m in who:
+		for g in need:
+			m.goods[g] = m.goods.get(g, 0.0) + need[g] / who.size()
+		m.to = to
+		m.left = time_to_build(to - 1)
 	return true
 
 
@@ -868,6 +937,7 @@ func solve() -> void:
 				_share(can, outs[i], asks, flow, last)
 	# last, from the shops back: every wire carries just what its card uses
 	carry.clear()
+	_got.clear()
 	run.clear()
 	into.clear()
 	off.clear()
@@ -925,6 +995,7 @@ func solve() -> void:
 			var sum: float = run.get(order[i].id, 0.0)
 			for m in _rows[order[i].id]:
 				run[m.id] = sum * full[m.id] / maxf(cap[i], 1e-9)
+	_got.clear()
 	_find_limits(order, ins, outs, at, flow, last)
 	for n in order:
 		for m in _rows[n.id].slice(1) if n.kind != "pile" else []:
@@ -933,8 +1004,9 @@ func solve() -> void:
 			if flags.has(n.id):
 				flags[m.id] = flags[n.id].duplicate()
 				if flags[m.id].size() > 4:
-					flags[m.id][3] = gets(m, flags[m.id][2])
-					flags[m.id][4] = needs(m, flags[m.id][2])
+					var part: float = full[m.id] / maxf(full[n.id], 1e-9)
+					flags[m.id][3] *= part
+					flags[m.id][4] *= part
 
 
 ## Shares `amount` over wires: cards first, then shops and Imports. Small asks are met in
@@ -1112,16 +1184,25 @@ func needs(n: Dictionary, good: String) -> float:
 
 
 func gets(n: Dictionary, good: String) -> float:
-	var sum := 0.0
-	var alone := row(n).size() == 1
-	for l in links:
-		if l.b != n.id and (alone or not strapped(l.b, n.id)):
-			continue
-		if l.has("all"):
-			sum += sold.get(l.id, {}).get(good, 0.0)
-		elif _good(l) == good:
-			sum += carry.get(l.id, 0.0)
-	return sum * share(n)
+	var head: Dictionary = row(n)[0]
+	var key: String = good + str(head.id)
+	if dirty or not _got.has(key):   # drawn on every card in every frame, so it is looked up once
+		var sum := 0.0
+		for l in _links_in(n):
+			if l.has("all"):
+				sum += sold.get(l.id, {}).get(good, 0.0)
+			elif _good(l) == good:
+				sum += carry.get(l.id, 0.0)
+		_got[key] = sum
+	return _got[key] * share(n)
+
+
+## The links that come in to a card or to one strapped to it.
+func _links_in(n: Dictionary) -> Array:
+	var ids := {}
+	for m in row(n):
+		ids[m.id] = true
+	return links.filter(func(l): return ids.has(l.b))
 
 
 ## Does this link carry the good, or would it?
@@ -1130,8 +1211,10 @@ func brings(l: Dictionary, good: String) -> bool:
 
 
 func has_input(n: Dictionary, good: String) -> bool:
-	var alone := row(n).size() == 1
-	return links.any(func(l): return (l.b == n.id or (not alone and strapped(l.b, n.id))) and brings(l, good))
+	var key: String = "?" + good + str(row(n)[0].id)
+	if dirty or not _got.has(key):
+		_got[key] = _links_in(n).any(func(l): return brings(l, good))
+	return _got[key]
 
 
 ## The card a shortage comes from: follows it back to one that is already doing all it can.
@@ -1188,7 +1271,7 @@ func state(n: Dictionary) -> String:
 	if is_hall(n.kind) and busy(n) >= FLAT_OUT:
 		return "It gets all it needs."
 	if busy(n) >= FLAT_OUT:
-		return "Working at full speed. Upgrade it to make more."
+		return "Working at full speed. %s to make more." % ("Upgrade it" if can_grow(n) else "Strap another one to it")
 	if f.is_empty():
 		return "Working at %d%% speed." % pct
 	if f[0] == "in":
@@ -1199,7 +1282,7 @@ func state(n: Dictionary) -> String:
 				return "Working at %d%% speed. The Export is keeping %s back." % [pct, ITEMS[g][0]]
 			return "Working at %d%% speed. Storage is out of %s: make more." % [pct, ITEMS[g][0]]
 		var what: String = CARDS[c.kind].name
-		return "Working at %d%% speed. To fix it, " % pct + ("see what the %s is missing." % what if flags.has(c.id) else "upgrade the %s or add another." % what)
+		return "Working at %d%% speed. To fix it, " % pct + ("see what the %s is missing." % what if flags.has(c.id) else ("upgrade the %s." if can_grow(c) else "strap another %s to the one you have.") % what)
 	return "Working at %d%% speed. What it's linked to doesn't need more right now." % pct
 
 
@@ -1216,7 +1299,8 @@ func step(dt: float) -> void:
 			n.left -= dt
 			if n.left <= 0.001:
 				n.left = 0.0
-				n.tier += 1
+				n.tier = maxi(n.tier + 1, n.get("to", 0))
+				n.erase("to")
 				dirty = true
 				events.append({"k": "built", "id": n.id})
 		if is_hall(n.kind) and hall <= HALL.size():
@@ -1308,14 +1392,14 @@ func away(seconds: float) -> Dictionary:
 	var had := hall
 	var pile := stock.duplicate()
 	var old := relics.keys()
-	var sizes := nodes.reduce(func(c, n): return c + n.tier, 0) as int
+	var busy_now := nodes.filter(func(n): return n.left > 0.0)
 	advance(clampf(seconds, 0.0, AWAY_MAX), 300.0)
 	events.clear()
 	var more := {}
 	for g in stock:
 		if stock[g] - pile.get(g, 0.0) >= 1.0:
 			more[g] = stock[g] - pile.get(g, 0.0)
-	return {"seconds": seconds, "credits": credits - before, "hall": hall - had, "goods": more, "built": nodes.reduce(func(c, n): return c + n.tier, 0) - sizes, "relics": relics.keys().filter(func(r): return not old.has(r))}
+	return {"seconds": seconds, "credits": credits - before, "hall": hall - had, "goods": more, "built": busy_now.filter(func(n): return n.left <= 0.0).size(), "relics": relics.keys().filter(func(r): return not old.has(r))}
 
 
 # ---------------- tidying ----------------
@@ -1375,8 +1459,8 @@ func tidy() -> void:
 # ---------------- saves ----------------
 
 func to_dict() -> Dictionary:
-	var ns := nodes.map(func(n): return {"id": n.id, "kind": n.kind, "x": n.pos.x, "y": n.pos.y, "tier": n.tier, "made": n.made, "left": n.left, "paid": n.paid, "goods": n.goods, "good": n.get("good", ""), "keep": n.get("keep", 0.0)})
-	return {"v": 11, "nodes": ns, "links": links.duplicate(true), "stock": stock.duplicate(), "hall": hall, "hall_work": hall_work, "hall_on": hall_on, "relics": relics.keys(),
+	var ns := nodes.map(func(n): return {"id": n.id, "kind": n.kind, "x": n.pos.x, "y": n.pos.y, "tier": n.tier, "made": n.made, "left": n.left, "to": n.get("to", 0), "paid": n.paid, "goods": n.goods, "good": n.get("good", ""), "keep": n.get("keep", 0.0)})
+	return {"v": 12, "nodes": ns, "links": links.duplicate(true), "stock": stock.duplicate(), "hall": hall, "hall_work": hall_work, "hall_on": hall_on, "relics": relics.keys(),
 		"credits": credits, "played": played, "guide": guide, "next_id": _next}
 
 
@@ -1421,6 +1505,8 @@ func from_dict(d: Dictionary) -> void:
 			paid += old_price(kind, t)
 		m.paid = float(n.get("paid", paid))
 		m.goods = n.get("goods", {})
+		if m.left > 0.0:
+			m.to = clampi(int(n.get("to", 0)), m.tier + 1, MAX_SIZE)
 		if is_export(kind):
 			m.good = str(n.get("good", ""))
 			m.keep = float(n.get("keep", 0.0))
