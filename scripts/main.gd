@@ -10,6 +10,10 @@ const SHEET := Color("#23272f")
 const FACE := Color("#2a2f38")
 const LINE := Color("#3b414c")
 const FULL := Color("#8dbcec")   # the label of a card whose goods have nowhere to go
+const PAPER := Color("#decda7")
+const INK := Color("#33281c")
+const SOFT := Color("#665338")
+const WAX := Color("#a8362a")
 const TABS := [["", "Cards"], ["goods", "Goods"], ["relics", "Relics"], ["menu", "Menu"]]
 const GUIDE := ["Drag from the bottom of the Copper Mine to the Forge.",
 	"Now from the bottom of the Forge to the Market. That brings in coins for new cards.",
@@ -27,7 +31,6 @@ var fits := {}              # words -> the size they fit at
 var said := {}              # card id -> its rows, worked out again a few times a second
 var said_t := 0.0
 var said_for := []
-var light: GradientTexture2D # the glow behind a card's picture
 var source := {}             # good -> the picture that stands for it
 var glow := {}               # card id -> seconds it still shines for having grown
 var clock := 0.0
@@ -44,15 +47,6 @@ func _ready() -> void:
 	bold = FontVariation.new()
 	bold.base_font = font
 	bold.variation_embolden = 0.5
-	light = GradientTexture2D.new()
-	light.width = 64
-	light.height = 64
-	light.fill = GradientTexture2D.FILL_RADIAL
-	light.fill_from = Vector2(0.5, 0.55)
-	light.fill_to = Vector2(1.05, 0.55)
-	light.gradient = Gradient.new()
-	light.gradient.set_color(0, Color.WHITE)
-	light.gradient.set_color(1, Color(1, 1, 1, 0))
 	for k in CARDS:
 		if CARDS[k].out != "":
 			source[CARDS[k].out] = "bar" if Lab.is_forge(k) else CARDS[k].icon
@@ -456,10 +450,10 @@ func box(r: Rect2, col: Color, edge := Color.TRANSPARENT, thick := 0, round_ := 
 func sales(n: Dictionary) -> Array:
 	var sum := {}
 	for l in lab.links:
-		if l.b == n.id:
+		if lab.strapped(l.b, n.id):
 			var each: Dictionary = lab.sold.get(l.id, {}) if l.has("all") else {good_of(l): lab.carry.get(l.id, 0.0)}
 			for g in each:
-				sum[g] = sum.get(g, 0.0) + each[g] * ITEMS[g][1] * CARDS[n.kind].pay * (1.0 + lab.fx("pay"))
+				sum[g] = sum.get(g, 0.0) + each[g] * ITEMS[g][1] * CARDS[n.kind].pay * (1.0 + lab.fx("pay")) * lab.share(n)
 	var out := sum.keys().map(func(g): return [g, sum[g]])
 	out.sort_custom(func(x, y): return x[1] > y[1])
 	return out
@@ -523,82 +517,127 @@ func card_rows(kind: String, flag: Array, n: Dictionary, open_forge: bool) -> Ar
 ## One card, drawn the same on the board and in the tray: its name, a picture on its skill's
 ## colour, a row for each thing it takes, and a strip with what comes out. The strip's edge
 ## fills as the card gets busier. `n` is the card itself when it stands on the board.
-func card(at: Vector2, kind: String, line: String, line_col: Color, dim := false, busy := -1.0, flag := [], n := {}) -> void:
+func card(at: Vector2, kind: String, line: String, line_col: Color, dim := false, busy := -1.0, flag := [], n := {}, held := false) -> void:
 	var c: Dictionary = CARDS[kind]
-	var col := Color(Lab.SKILLS[c.skill].col)
-	var fade := 0.4 if dim else 1.0
-	if dim:
-		col = col.lerp(BG, 0.7)
-	var deep := col.lerp(BG, 0.82)
+	var fade := 0.7 if dim else 1.0
+	var ink := Color(Lab.SKILLS[c.skill].col)
+	ink = Color.from_hsv(ink.h, minf(1.0, ink.s * 1.25), 0.46)
+	var paper := PAPER.lerp(BG, 0.42) if dim else PAPER
 	var open_forge: bool = Lab.is_forge(kind) and (n.is_empty() or lab.ore_of(n) == "")
 	var id: Variant = kind if n.is_empty() else n.id
 	if not said.has(id):
 		said[id] = card_rows(kind, flag, n, open_forge)
 	var rows: Array = said[id]
-	if not boxes.has(col):   # shadow, body and edge in one: boxes are what costs time here
+	var key := [paper, held]
+	if not boxes.has(key):
 		var b := StyleBoxFlat.new()
-		b.bg_color = col.lerp(BG, 0.4)
-		b.border_color = col
-		b.set_border_width_all(3)
+		b.bg_color = paper
+		b.border_color = paper.darkened(0.3)
+		b.border_width_bottom = 4
 		b.set_corner_radius_all(11)
 		b.corner_detail = 5
-		b.shadow_color = Color(0, 0, 0, 0.35)
-		b.shadow_size = 4
-		b.shadow_offset = Vector2(0, 4)
-		boxes[col] = b
-	draw_style_box(boxes[col], Rect2(at, CARD))
-	draw_rect(Rect2(at + Vector2(9, 3), Vector2(CARD.x - 18, 2)), Color(col.lightened(0.45), 0.7 * fade))
-	text(at + Vector2(7, 23), c.name, 17, Color(TEXT, fade), 1, CARD.x - 14, true)
-	# the picture, lit from behind, standing on a floor
-	var art := Rect2(at + Vector2(6, 31), Vector2(CARD.x - 12, CARD.y - FOOT - 35 - rows.size() * 20))
-	draw_rect(art, deep)
-	draw_texture_rect(light, art, false, Color(col, 0.75 * fade))
-	draw_rect(Rect2(art.position.x, art.end.y - 8, art.size.x, 8), Color(deep, 0.75))
-	var head := 0.0 if flag.is_empty() else 24.0   # makes room for the label
-	var big := minf(64.0 if n.is_empty() else 56.0, art.size.y - head - 6.0)
-	var pic := Vector2(art.get_center().x - big * 0.5, art.end.y - 4 - big if head > 0 or art.size.y < 72 else art.get_center().y - big * 0.5 + 2)
+		b.shadow_color = Color(0, 0, 0, 0.3 if held else 0.42)
+		b.shadow_size = 16 if held else 7
+		b.shadow_offset = Vector2(0, 26 if held else 7)
+		boxes[key] = b
+	draw_style_box(boxes[key], Rect2(at, CARD))
+	var edge := [ink, fade]
+	if not boxes.has(edge):
+		var b := StyleBoxFlat.new()
+		b.border_color = Color(ink, fade)
+		b.set_border_width_all(2)
+		b.set_corner_radius_all(7)
+		b.corner_detail = 3
+		b.draw_center = false
+		boxes[edge] = b
+	draw_style_box(boxes[edge], Rect2(at + Vector2(4, 4), CARD - Vector2(8, 11)))
+	text(at + Vector2(9, 25), c.name, 17, Color(INK, fade), 1, CARD.x - 18, true)
+	var art := Rect2(at + Vector2(8, 31), Vector2(CARD.x - 16, CARD.y - FOOT - 35 - rows.size() * 20))
+	var head := 0.0 if flag.is_empty() else 24.0
+	var big := minf(64.0 if n.is_empty() else 56.0, art.size.y - head - 4.0)
+	var pic := Vector2(art.get_center().x - big * 0.5, art.end.y - 2 - big if head > 0 or art.size.y < 72 else art.get_center().y - big * 0.5 + 2)
 	if busy > 0.01 and n.get("left", 0.0) <= 0.0:
 		pic.y -= absf(sin(clock * 2.5 + at.x)) * 2.0
-	var sends: String = n.get("good", "")   # an Export shows what it sends
-	var look: String = source[sends] if ITEMS.has(sends) else c.icon
-	icon(look, pic + Vector2(3, 3), big, Color(0, 0, 0, 0.45 * fade))
-	icon(look, pic, big, Color((Color(ITEMS[sends][2]) if ITEMS.has(sends) else tint(kind)).lightened(0.3), fade))
+	var sends: String = n.get("good", "")
+	icon(source[sends] if ITEMS.has(sends) else c.icon, pic, big, Color(ink, fade))
 	if not flag.is_empty():
-		draw_rect(Rect2(art.position, Vector2(art.size.x, 23)), BAD if flag[0] == "in" else FULL)
-		text(art.position + Vector2(4, 17), flag[1] if flag.size() < 5 else "low on %s" % flag[1], 16, BG, 1, art.size.x - 8, true)
+		draw_rect(Rect2(art.position, Vector2(art.size.x, 23)), WAX if flag[0] == "in" else Color("#365a86"))
+		text(art.position + Vector2(4, 17), flag[1] if flag.size() < 5 else "low on %s" % flag[1], 16, Color("#fff6e4"), 1, art.size.x - 8, true)
 	if not n.is_empty() and not Lab.is_export(kind):
-		text(Vector2(art.position.x + 2, art.end.y - 5), "level" if Lab.is_hall(kind) else "size", 12, Color(TEXT, 0.75 * fade))
-		text(Vector2(art.position.x + 4, art.end.y - 5), str(lab.hall if Lab.is_hall(kind) else n.tier), 17, Color(TEXT, fade), 2, art.size.x - 5, true)
-	# the rows
+		text(Vector2(art.position.x + 3, art.end.y - 4), "level" if Lab.is_hall(kind) else "size", 12, Color(SOFT, fade))
+		text(Vector2(art.position.x + 4, art.end.y - 4), str(lab.hall if Lab.is_hall(kind) else n.tier), 17, Color(INK, fade), 2, art.size.x - 7, true)
 	var y := art.end.y
-	draw_rect(Rect2(at.x + 3, y, CARD.x - 6, at.y + CARD.y - FOOT - y), col.lerp(BG, 0.88))
-	draw_rect(Rect2(at.x + 3, y, CARD.x - 6, 1), Color(col, 0.6 * fade))
+	draw_rect(Rect2(at.x + 12, y, CARD.x - 24, 1), Color(ink, 0.5 * fade))
 	y += 1
 	for r in rows:
+		var say_col := Color(WAX if r[3] == BAD else Color("#365a86") if r[3] == FULL else SOFT if r[3] == DIM else INK, fade)
 		if r[0] != "":
 			var number: bool = r[2] != "" and r[1] != ""
 			if number:
-				text(Vector2(at.x + 9, y + 16), r[1], 15, Color(TEXT, fade), 0, 14, true)
-			icon(source[r[0]], Vector2(at.x + (24 if number else 10), y + 3), 16, Color(Color(ITEMS[r[0]][2]), fade))
-			text(Vector2(at.x + 44, y + 16), r[2], 15, Color(r[3], fade), 2, CARD.x - 53, r[3] == BAD)
+				text(Vector2(at.x + 11, y + 16), r[1], 15, Color(INK, fade), 0, 14, true)
+			icon(source[r[0]], Vector2(at.x + (25 if number else 12), y + 3), 16, Color(INK.lerp(PAPER, 0.15), fade))
+			text(Vector2(at.x + 44, y + 16), r[2], 15, say_col, 2, CARD.x - 55, r[3] == BAD)
 		else:
-			text(Vector2(at.x + 8, y + 16), r[1], 14, Color(r[3], fade), 1, CARD.x - 16)
+			text(Vector2(at.x + 9, y + 16), r[1], 14, say_col, 1, CARD.x - 18)
 		y += 20
-	# the strip: what comes out, and how much
-	var foot := Rect2(at + Vector2(0, CARD.y - FOOT), Vector2(CARD.x, FOOT))
-	var lo := foot.position + Vector2(3, 0)
-	var hi := foot.end - Vector2(3, 3)
-	draw_colored_polygon(PackedVector2Array([lo, Vector2(hi.x, lo.y), Vector2(hi.x, hi.y - 8), hi - Vector2(0.6, 5), hi - Vector2(2.3, 2.3), hi - Vector2(5, 0.6),
-		Vector2(hi.x - 8, hi.y), Vector2(lo.x + 8, hi.y), Vector2(lo.x + 5, hi.y - 0.6), Vector2(lo.x + 2.3, hi.y - 2.3), Vector2(lo.x + 0.6, hi.y - 5), Vector2(lo.x, hi.y - 8)]), FACE)
-	draw_rect(Rect2(foot.position + Vector2(3, 0), Vector2(CARD.x - 6, 3)), BG)
+	var foot := at + Vector2(12, CARD.y - FOOT - 1)
+	draw_rect(Rect2(foot, Vector2(CARD.x - 24, 3)), Color(INK, 0.18 * fade))
 	if n.get("left", 0.0) > 0.0:
-		draw_rect(Rect2(foot.position + Vector2(3, 0), Vector2((CARD.x - 6) * clampf(1.0 - n.left / lab.time_to_build(n.tier), 0.0, 1.0), 3)), GOLD)
-		text(foot.position + Vector2(7, 16), "size %d in %s" % [n.tier + 1, span(n.left)], 13, GOLD, 1, CARD.x - 14)
+		draw_rect(Rect2(foot, Vector2((CARD.x - 24) * clampf(1.0 - n.left / lab.time_to_build(n.tier), 0.0, 1.0), 3)), WAX)
+		text(at + Vector2(9, CARD.y - FOOT + 12), "size %d in %s" % [n.tier + 1, span(n.left)], 13, WAX, 1, CARD.x - 18)
 	else:
 		if busy > 0.01:
-			draw_rect(Rect2(foot.position + Vector2(3, 0), Vector2((CARD.x - 6) * busy, 3)), tint(kind))
-		text(foot.position + Vector2(7, 16), foot_word(kind, open_forge, n), 13, Color(DIM, fade), 1, CARD.x - 14)
-	text(foot.position + Vector2(7, 33), line, 18, Color(line_col, fade), 1, CARD.x - 14, true)
+			draw_rect(Rect2(foot, Vector2((CARD.x - 24) * busy, 3)), ink)
+		text(at + Vector2(9, CARD.y - FOOT + 12), foot_word(kind, open_forge, n), 12, Color(SOFT, fade), 1, CARD.x - 18)
+	text(at + Vector2(9, CARD.y - FOOT + 27), line, 16, Color(SOFT if line_col == DIM else INK, fade), 1, CARD.x - 18, true)
+
+
+## The goods themselves, moving along a link, each with a dark rim so it stands out.
+func parcels(pts: PackedVector2Array, from: float, gap: float, good: String, col: Color) -> void:
+	var key := "parcel " + good
+	if not icon_tex.has(key):
+		var im := Image.create(80, 80, false, Image.FORMAT_RGBA8)
+		im.fill(Color(BG, 0.0))
+		for rim in [true, false]:
+			var rows: Array = Icons.ICONS[source[good]]
+			for y in rows.size():
+				for x in rows[y].length():
+					if rows[y][x] == "#":
+						var r := Rect2i(8 + x * 8, 8 + y * 8, 8, 8)
+						if rim:
+							im.fill_rect(Rect2i(r.position - Vector2i(8, 0), Vector2i(24, 8)), BG)
+							im.fill_rect(Rect2i(r.position - Vector2i(0, 8), Vector2i(8, 24)), BG)
+						else:
+							im.fill_rect(r, col)
+		icon_tex[key] = ImageTexture.create_from_image(im)
+	var seen := Rect2(cam, vs / zoom).grow(20)
+	var left := from
+	for i in range(1, pts.size()):
+		var s := pts[i - 1].distance_to(pts[i])
+		if s < 0.01:
+			continue
+		while left <= s:
+			var at := pts[i - 1].lerp(pts[i], left / s)
+			if seen.has_point(at):
+				draw_texture_rect(icon_tex[key], Rect2(at - Vector2(10, 10), Vector2(20, 20)), false)
+			left += gap
+		left -= s
+
+
+## Copies set side by side are strapped together. See Lab.row().
+func straps() -> void:
+	for a in lab.nodes:
+		var all: Array = lab.row(a)
+		if all[0].id != a.id:
+			continue
+		var ink := Color(Lab.SKILLS[CARDS[a.kind].skill].col).darkened(0.15)
+		for i in range(1, all.size()):
+			if all[i].pos != all[i - 1].pos + Vector2(CARD.x + Lab.GRID, 0):
+				continue   # one of them is in the player's hand
+			for y in [52.0, 126.0]:
+				var r := Rect2(all[i - 1].pos + Vector2(CARD.x - 5, y), Vector2(Lab.GRID + 10, 12))
+				draw_rect(Rect2(r.position + Vector2(0, 4), r.size), Color(0, 0, 0, 0.4))
+				draw_rect(r, ink)
 
 
 func foot_word(kind: String, open_forge: bool, n: Dictionary) -> String:
@@ -691,11 +730,15 @@ func _board() -> void:
 			curves[l.id] = curve(pts)
 		draw_polyline(curves[l.id], col.lerp(BG, 0.35 if flow > 0.0 else 0.7), 5.0, true)
 		if flow > 0.0:
-			arrows(curves[l.id], fposmod(clock * 60.0, 56.0), 56.0, col.lightened(0.35))
+			if good_of(l) != "":
+				parcels(curves[l.id], fposmod(clock * 60.0, 120.0), 120.0, good_of(l), col.lightened(0.25))
+			else:
+				arrows(curves[l.id], fposmod(clock * 60.0, 56.0), 56.0, col.lightened(0.35))
 	var seen := Rect2(cam, vs / zoom).grow(20)
 	for n in lab.nodes:
 		if seen.intersects(Rect2(n.pos, CARD)):
 			_node(n)
+	straps()
 	if mode == "wire" and moved:
 		var to = wire_target(finger) if finger.y < low() else null
 		var good := Lab.out_of(held)
@@ -707,7 +750,7 @@ func _board() -> void:
 		if pts.size() > 1:
 			draw_polyline(curve(pts), col, 5.0, true)
 	if mode == "new" and finger.y < low():
-		ring(Rect2(free_spot(world(finger) - CARD * Vector2(0.5, 0.75)), CARD))
+		ring(Rect2(free_spot(world(finger) - CARD * Vector2(0.5, 0.75), null, held_kind), CARD))
 	draw_set_transform(Vector2.ZERO)
 
 
@@ -732,7 +775,9 @@ func _over() -> void:
 		text(Vector2(r.position.x, c.y + 8), "Remove link", 22, BG, 1, r.size.x, true)
 		button(r, "cut")
 	if mode == "new":
-		card(finger - CARD * Vector2(0.5, 0.75), held_kind, fmt(lab.cost(held_kind)), GOLD)
+		draw_set_transform(finger - Vector2(0, CARD.y * 0.25), -0.06, Vector2(1.06, 1.06))
+		card(-CARD * 0.5, held_kind, fmt(lab.cost(held_kind)), GOLD, false, -1.0, [], {}, true)
+		draw_set_transform(Vector2.ZERO)
 	if mode in ["", "button"]:
 		var f := Rect2(vs.x - 76, low() - 76, 60, 60)
 		draw_rect(f, SHEET)

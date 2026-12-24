@@ -98,6 +98,7 @@ var _by_id := {}
 var _next := 1
 var _fx := {}
 var _wants := {}
+var _rows := {}            # card id -> the cards strapped together with it, itself too, from the left
 
 
 func _init() -> void:
@@ -121,6 +122,7 @@ func add(kind: String, pos: Vector2) -> Dictionary:
 	_next += 1
 	nodes.append(n)
 	_by_id[n.id] = n
+	_rows.clear()
 	dirty = true
 	return n
 
@@ -399,9 +401,22 @@ func sell(n: Dictionary) -> float:
 	var back := worth(n)
 	credits += back
 	var goods := goods_back(n)
+	var mates := row(n).filter(func(m): return m.id != n.id)
+	if not mates.is_empty():   # the cards strapped to it keep its links
+		var heir: Dictionary = mates[0]
+		for l in links:
+			if n.id in [l.a, l.b]:
+				var a: int = heir.id if l.a == n.id else l.a
+				var b: int = heir.id if l.b == n.id else l.b
+				if not links.any(func(x): return strapped(x.a, a) and strapped(x.b, b) and not n.id in [x.a, x.b]):
+					l.a = a
+					l.b = b
+					l.id = _next
+					_next += 1
 	links = links.filter(func(l): return l.a != n.id and l.b != n.id)
 	nodes.erase(n)
 	_by_id.erase(n.id)
+	_rows.clear()
 	for g in goods:
 		stock[g] = minf(stock.get(g, 0.0) + goods[g], maxf(holds(), stock.get(g, 0.0)))
 	dirty = true
@@ -470,6 +485,104 @@ func _from_pile(b: Dictionary) -> String:
 	return ""
 
 
+# ---------------- straps ----------------
+
+## Copies set side by side are strapped together: they share what comes in and what goes out.
+static func straps(kind: String) -> bool:
+	return not is_export(kind) and not is_hall(kind)
+
+
+func row(n: Dictionary) -> Array:
+	if not _rows.has(n.id):
+		_find_rows()
+	return _rows.get(n.id, [n])
+
+
+## Cards were moved, so other ones may be strapped now.
+func moved() -> void:
+	_rows.clear()
+	dirty = true
+
+
+func _find_rows() -> void:
+	_rows.clear()
+	var by := _by_spot()
+	var beside := Vector2(SIZE.x + GRID, 0)
+	for n in nodes:
+		if _rows.has(n.id):
+			continue
+		if by.get(n.pos, {}).get("id") != n.id:
+			_rows[n.id] = [n]
+			continue
+		if by.get(n.pos - beside, {}).get("kind") == n.kind:
+			continue   # it gets its row from the first card on the left
+		var all := [n]
+		while by.get(all[-1].pos + beside, {}).get("kind") == n.kind:
+			all.append(by[all[-1].pos + beside])
+		for m in all:
+			_rows[m.id] = all
+
+
+func _by_spot() -> Dictionary:
+	var by := {}
+	for n in nodes:
+		if straps(n.kind):
+			by[n.pos] = n
+	return by
+
+
+## A Forge without ore takes up the ore of the one it stands beside, so that they can be strapped.
+func _match_forges() -> void:
+	var by := _by_spot()
+	for turn in nodes.size():
+		var done := true
+		for n in nodes:
+			var m: Dictionary = by.get(n.pos + Vector2(SIZE.x + GRID, 0), {})
+			if m.is_empty() or n.kind == m.kind or not is_forge(n.kind) or not is_forge(m.kind) or (ore_of(n) != "" and ore_of(m) != ""):
+				continue
+			var from: Dictionary = n if ore_of(m) == "" else m
+			for x in row(m if ore_of(m) == "" else n).duplicate():
+				_turn_forge(x, from.kind)
+			_find_rows()
+			done = false
+			break
+		if done:
+			return
+
+
+func strapped(a: int, b: int) -> bool:
+	return a == b or (_by_id.has(a) and _by_id.has(b) and row(_by_id[a])[0].id == row(_by_id[b])[0].id)
+
+
+## A card's part of what its row does.
+func share(n: Dictionary) -> float:
+	var all := row(n)
+	if all.size() == 1:
+		return 1.0
+	var sum := 0.0
+	for m in all:
+		sum += capacity(m)
+	return capacity(n) / maxf(sum, 1e-9)
+
+
+## The spot right beside a copy, when a card is let go close to it. INF when there is none.
+func beside(kind: String, near: Vector2, skip = null) -> Vector2:
+	var best := Vector2.INF
+	if straps(kind):
+		for n in nodes:
+			if (skip != null and n.id == skip.id) or sold_as(n.kind) != sold_as(kind):
+				continue
+			for x in [-SIZE.x - GRID, SIZE.x + GRID]:
+				var at: Vector2 = n.pos + Vector2(x, 0)
+				if at.distance_to(near) < 60.0 and (best == Vector2.INF or at.distance_to(near) < best.distance_to(near)) and _fits(at, skip):
+					best = at
+	return best
+
+
+func _fits(at: Vector2, skip = null) -> bool:
+	return not nodes.any(func(n): return (skip == null or n.id != skip.id) and Rect2(n.pos, SIZE).grow(GRID * 0.5).intersects(Rect2(at, SIZE)))
+
+
 # ---------------- wires ----------------
 
 static func is_shop(kind: String) -> bool:
@@ -477,16 +590,19 @@ static func is_shop(kind: String) -> bool:
 
 
 ## Why this link can't be, or "" when it can.
-func cant_link(a: Dictionary, b: Dictionary) -> String:
+func cant_link(a: Dictionary, b: Dictionary, loading := false) -> String:
 	if a.id == b.id or is_shop(a.kind) or is_hall(a.kind):
 		return "That can't go there."
 	if is_store(a.kind):
 		return "Goods come back out of an Export."
 	if is_export(b.kind):
 		return "An Export only sends goods. Link this to an Import."
+	var rows := not loading and (row(a).size() > 1 or row(b).size() > 1)
 	for l in links:
 		if l.a == a.id and l.b == b.id:
 			return "Already linked."
+		if rows and strapped(l.a, a.id) and strapped(l.b, b.id):
+			return "Cards strapped together share their links, so this one is there already."
 	var out := out_of(a)
 	if is_export(a.kind) and out == "":
 		if is_store(b.kind):
@@ -518,7 +634,7 @@ func cant_link(a: Dictionary, b: Dictionary) -> String:
 ## The ore linked to a Forge, or "".
 func ore_of(n: Dictionary) -> String:
 	for l in links:
-		if l.b == n.id and ORES.has(_good(l)):
+		if ORES.has(_good(l)) and strapped(l.b, n.id):
 			return _good(l)
 	return ""
 
@@ -532,7 +648,8 @@ func link(a: Dictionary, b: Dictionary):
 			a.keep = 1.0
 	var out := out_of(a)
 	if is_forge(b.kind) and ORES.has(out) and ORES[out] != b.kind:
-		_turn_forge(b, ORES[out])
+		for m in row(b).duplicate():
+			_turn_forge(m, ORES[out])
 	var l := {"id": _next, "a": a.id, "b": b.id}
 	if is_export(a.kind):
 		if a.good == "all":
@@ -548,6 +665,7 @@ func link(a: Dictionary, b: Dictionary):
 ## A Forge takes up another ore. Links that make no sense any more come off.
 func _turn_forge(n: Dictionary, kind: String) -> void:
 	n.kind = kind
+	_rows.clear()
 	var c: Dictionary = CARDS[kind]
 	links = links.filter(func(l):
 		if l.b == n.id:
@@ -586,12 +704,14 @@ static var _paces := {}
 func solve() -> void:
 	_check_hall()
 	dirty = false
+	_find_rows()
+	_match_forges()
 	var waits := hall_waits()
 	if _rank.is_empty():
 		for g in ITEMS:
 			_rank[g] = _rank.size() * 2
 		_rank[""] = 9999
-	var order := nodes.duplicate()
+	var order := nodes.filter(func(n): return _rows[n.id][0].id == n.id)   # one for each row, as strong as all its cards
 	_wl.clear()         # the wires: a link from an Export of all goods is one for each good
 	_gate.clear()
 	_floors.clear()
@@ -634,9 +754,11 @@ func solve() -> void:
 		var pile: bool = n.kind == "pile"
 		store.append(not pile and is_store(n.kind))
 		shop.append(not pile and is_shop(n.kind))
-		cap.append(1.0e18 if pile else capacity(n))
-		if not pile:
-			full[n.id] = cap[i]
+		cap.append(1.0e18 if pile else 0.0)
+		for m in [] if pile else _rows[n.id]:
+			at[m.id] = i
+			full[m.id] = capacity(m)
+			cap[i] += full[m.id]
 		outs.append(PackedInt32Array())
 		var want: Dictionary = {} if pile or shop[i] or store[i] else takes(n)
 		ins.append([[]] if shop[i] or store[i] else want.keys().map(func(_g): return []))
@@ -798,7 +920,21 @@ func solve() -> void:
 	for l in links:
 		if is_export(_by_id[l.a].kind):
 			run[l.a] = run.get(l.a, 0.0) + carry.get(l.id, 0.0)
+	for i in count_:   # each card does its part of what the row does
+		if order[i].kind != "pile" and _rows[order[i].id].size() > 1:
+			var sum: float = run.get(order[i].id, 0.0)
+			for m in _rows[order[i].id]:
+				run[m.id] = sum * full[m.id] / maxf(cap[i], 1e-9)
 	_find_limits(order, ins, outs, at, flow, last)
+	for n in order:
+		for m in _rows[n.id].slice(1) if n.kind != "pile" else []:
+			if shorts.has(n.id):
+				shorts[m.id] = shorts[n.id]
+			if flags.has(n.id):
+				flags[m.id] = flags[n.id].duplicate()
+				if flags[m.id].size() > 4:
+					flags[m.id][3] = gets(m, flags[m.id][2])
+					flags[m.id][4] = needs(m, flags[m.id][2])
 
 
 ## Shares `amount` over wires: cards first, then shops and Imports. Small asks are met in
@@ -977,12 +1113,15 @@ func needs(n: Dictionary, good: String) -> float:
 
 func gets(n: Dictionary, good: String) -> float:
 	var sum := 0.0
+	var alone := row(n).size() == 1
 	for l in links:
-		if l.b == n.id and l.has("all"):
+		if l.b != n.id and (alone or not strapped(l.b, n.id)):
+			continue
+		if l.has("all"):
 			sum += sold.get(l.id, {}).get(good, 0.0)
-		elif l.b == n.id and _good(l) == good:
+		elif _good(l) == good:
 			sum += carry.get(l.id, 0.0)
-	return sum
+	return sum * share(n)
 
 
 ## Does this link carry the good, or would it?
@@ -991,14 +1130,15 @@ func brings(l: Dictionary, good: String) -> bool:
 
 
 func has_input(n: Dictionary, good: String) -> bool:
-	return links.any(func(l): return l.b == n.id and brings(l, good))
+	var alone := row(n).size() == 1
+	return links.any(func(l): return (l.b == n.id or (not alone and strapped(l.b, n.id))) and brings(l, good))
 
 
 ## The card a shortage comes from: follows it back to one that is already doing all it can.
 func culprit(n: Dictionary) -> Dictionary:
 	var c := n
 	while flags.has(c.id) and flags[c.id][0] == "in":
-		var from := links.filter(func(l): return l.b == c.id and _good(l) == flags[c.id][2])
+		var from := links.filter(func(l): return strapped(l.b, c.id) and _good(l) == flags[c.id][2])
 		if from.is_empty() or is_export(_by_id[from[0].a].kind):
 			break
 		c = _by_id[from[0].a]
@@ -1013,7 +1153,7 @@ func state(n: Dictionary) -> String:
 	var pct := clampi(roundi(busy(n) * 100), 0, 99)
 	if is_store(n.kind):
 		var top: Array = stock.keys().filter(func(g): return into.has(g) and is_full(g)).map(func(g): return ITEMS[g][0])
-		if not links.any(func(l): return l.b == n.id):
+		if not links.any(func(l): return strapped(l.b, n.id)):
 			return "Link cards to it, and what they make piles up here."
 		return "No room for more %s. Upgrade it to hold more." % " or ".join(top.slice(0, 3)) if not top.is_empty() else "Build an Export to send goods from storage to a card."
 	if is_export(n.kind):
@@ -1034,7 +1174,7 @@ func state(n: Dictionary) -> String:
 		return "It could sell more. Link more goods to it, or an Export."
 	if not f.is_empty() and f[0] == "in" and not has_input(n, f[2]):
 		return "Stopped. Link a card that makes %s." % ("ore" if is_forge(n.kind) and ORES.has(f[2]) else ITEMS[f[2]][0])
-	if not is_hall(n.kind) and not links.any(func(l): return l.a == n.id):
+	if not is_hall(n.kind) and not links.any(func(l): return strapped(l.a, n.id)):
 		return "Stopped. Its %s have nowhere to go: link it to a card that uses them, an Import or a shop." % ITEMS[CARDS[n.kind].out][0] if ITEMS[CARDS[n.kind].out][0].ends_with("s") else "Stopped. Its %s has nowhere to go: link it to a card that uses it, an Import or a shop." % ITEMS[CARDS[n.kind].out][0]
 	if is_hall(n.kind) and hall_waits() and (f.is_empty() or f[0] == "out"):
 		var left := hall_left()
@@ -1053,7 +1193,7 @@ func state(n: Dictionary) -> String:
 		return "Working at %d%% speed." % pct
 	if f[0] == "in":
 		var c := culprit(n)
-		if flags.has(c.id) and links.any(func(l): return l.b == c.id and l.has("g") and l.g == flags[c.id][2]):
+		if flags.has(c.id) and links.any(func(l): return strapped(l.b, c.id) and l.has("g") and l.g == flags[c.id][2]):
 			var g: String = flags[c.id][2]
 			if stock.get(g, 0.0) > 0.01:
 				return "Working at %d%% speed. The Export is keeping %s back." % [pct, ITEMS[g][0]]
@@ -1294,7 +1434,7 @@ func from_dict(d: Dictionary) -> void:
 		if v < 11 and _by_id.has(int(l.a)) and _by_id.has(int(l.b)) and is_store(_by_id[int(l.a)].kind):
 			_split_store(l, d)
 			continue
-		if _by_id.has(int(l.a)) and _by_id.has(int(l.b)) and cant_link(_by_id[int(l.a)], _by_id[int(l.b)]) == "":
+		if _by_id.has(int(l.a)) and _by_id.has(int(l.b)) and cant_link(_by_id[int(l.a)], _by_id[int(l.b)], true) == "":
 			var fresh := {"id": int(l.id), "a": int(l.a), "b": int(l.b)}
 			if l.has("g"):
 				fresh.g = l.g

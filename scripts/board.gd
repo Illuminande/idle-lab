@@ -187,8 +187,9 @@ func wire_at(p: Vector2):
 
 
 ## The nearest spot on the grid where a card fits.
-func free_spot(near: Vector2, skip = null) -> Vector2:
-	return lab.free_spot(near, skip)
+func free_spot(near: Vector2, skip = null, kind := "") -> Vector2:
+	var by: Vector2 = lab.beside(kind if skip == null else skip.kind, near, skip) if kind != "" or skip != null else Vector2.INF
+	return lab.free_spot(near, skip) if by == Vector2.INF else by
 
 
 # ---------------- wires ----------------
@@ -483,6 +484,7 @@ func _input(e: InputEvent) -> void:
 			elif touches.size() == 2 and mode in ["card", "wire", "pull", "pan"]:
 				if mode == "card":   # what was being dragged goes back
 					held.pos = held_from
+					lab.moved()
 				held = null
 				mode = "pinch"
 		else:
@@ -608,15 +610,21 @@ func _release(p: Vector2) -> void:
 				_choose(held)
 			elif sell_box().has_point(p):
 				held.pos = held_from
+				lab.moved()
 				if Lab.is_hall(held.kind):
 					say("The Town Hall stays.", TEXT)
 				else:
 					say("Sold for %s coins%s." % [fmt(lab.sell(held)), " and goods" if not held.goods.is_empty() else ""], GOLD)
 			elif p.y >= low():
 				held.pos = held_from
+				lab.moved()
 			else:
+				var was: int = lab.row(held).size() if held.pos == held_from else 1
 				held.pos = free_spot(held.pos, held)
 				_buzz()
+				lab.moved()
+				if held.pos != held_from:
+					_told_strap(held, was)
 		"wire":
 			if not moved:
 				if Rect2(held.pos, CARD).has_point(world(p)):
@@ -638,10 +646,18 @@ func _release(p: Vector2) -> void:
 			if not moved and tray_kind(p) != "":
 				tray_tip = "" if tray_tip == tray_kind(p) else tray_kind(p)
 		"new":
-			if p.y < low() and lab.buy(held_kind, free_spot(world(p) - CARD * Vector2(0.5, 0.75))) != null:
-				tray_tip = ""
-				_buzz()
+			if p.y < low():
+				var fresh = lab.buy(held_kind, free_spot(world(p) - CARD * Vector2(0.5, 0.75), null, held_kind))
+				if fresh != null:
+					tray_tip = ""
+					_buzz()
+					_told_strap(fresh, 1)
 	held = null
+
+
+func _told_strap(n: Dictionary, was: int) -> void:
+	if lab.row(n).size() > was:
+		say("Strapped together. They share their links now.", TEXT)
 
 
 func _choose(n: Dictionary) -> void:

@@ -22,7 +22,14 @@ func export_to(lab, good: String, to: Dictionary, keep := 0.0) -> Dictionary:
 	return x
 
 
+## With two numbers it only runs those tangled boards, so that they can go side by side. All of them: 0 30.
 func _init() -> void:
+	var part := OS.get_cmdline_user_args()
+	if part.size() == 2:
+		_tangle(int(part[0]), int(part[1]))
+		print("DONE fails=", fails)
+		quit(fails)
+		return
 	var lab := Lab.new()
 	lab.start()
 	var m: Dictionary = lab.nodes[0]
@@ -67,53 +74,6 @@ func _init() -> void:
 	b.link(two, car)
 	b.solve()
 	check(b.run[smith.id] > 0.24, "two forests feed one carpenter: %.3f" % b.run[smith.id])
-	# wires bring just what their cards use, even on a hopeless tangle
-	for seed_ in 30:
-		var g := Lab.new()
-		g.rng.seed = seed_
-		g.hall = g.rng.randi_range(1, 24)
-		for good in Lab.ITEMS:
-			g.stock[good] = [0.0, 50.0, 1.0e9][g.rng.randi_range(0, 2)]
-		for i in 12:
-			var ex: Dictionary = g.add("export", Vector2.ZERO)
-			ex.good = ["", "all", Lab.ITEMS.keys()[g.rng.randi_range(0, Lab.ITEMS.size() - 1)]][g.rng.randi_range(0, 2)]
-			ex.keep = [0.0, 0.5, 1.0][g.rng.randi_range(0, 2)]
-		for id in Lab.CARDS:
-			for i in g.rng.randi_range(1, 2):
-				g.add(id, Vector2.ZERO).tier = g.rng.randi_range(1, 4)
-		for x in g.nodes:
-			for y in g.nodes:
-				if g.rng.randf() < 0.6:
-					g.link(x, y)
-		g.solve()
-		for n in g.nodes:
-			var out := 0.0
-			for l in g.links:
-				if l.a == n.id:
-					out += g.carry[l.id]
-			if not Lab.is_sink(n.kind) and not Lab.is_export(n.kind) and (out > g.run[n.id] * 1.001 + 1e-6 or out > g.full[n.id] * 1.001):
-				check(false, "seed %d %s sends more than it makes" % [seed_, n.kind])
-			for i in g.takes(n):
-				var in_ := 0.0
-				in_ += g.gets(n, i)
-				var use: float = g.run[n.id] * g.takes(n)[i]
-				if absf(in_ - use) > 0.001 * maxf(use, 0.05):
-					check(false, "seed %d %s takes %.3f %s but uses %.3f" % [seed_, n.kind, in_, i, use])
-		var moved := {}
-		for l in g.links:
-			if Lab.is_store(g.node_by_id(l.b).kind):
-				moved[g._good(l)] = moved.get(g._good(l), 0.0) + g.carry[l.id]
-			if l.has("g"):
-				moved[l.g] = moved.get(l.g, 0.0) - g.carry[l.id]
-			for sg in g.sold.get(l.id, {}):   # sold from the pile at a Market
-				moved[sg] = moved.get(sg, 0.0) - g.sold[l.id][sg]
-		for good in moved:
-			if not near(g.into.get(good, 0.0) - g.off.get(good, 0.0), moved[good]):
-				check(false, "seed %d the pile of %s doesn't add up" % [seed_, good])
-			if g.stock[good] == 0.0 and moved[good] < -0.001:
-				check(false, "seed %d an empty pile of %s gives %.3f" % [seed_, good, moved[good]])
-			if g.stock[good] == 1.0e9 and moved[good] > maxf(0.05 * g.into.get(good, 0.0), 0.2):
-				check(false, "seed %d a full pile of %s takes %.3f" % [seed_, good, moved[good]])
 	# the pile: cards come first, the rest is kept, and a full or empty one says so
 	var p1 := Lab.new()
 	var pf: Dictionary = p1.add("farm", Vector2.ZERO)
@@ -367,5 +327,157 @@ func _init() -> void:
 	towns.tier = 5
 	town.set_keep(townx, 1.0)
 	check(town.state(townh).contains("keeps too much"), "or when the Export holds it all back")
+	_straps()
 	print("DONE fails=", fails)
 	quit(fails)
+
+
+func _straps() -> void:
+	var g := Lab.new()
+	g.hall = 4
+	var farm: Dictionary = g.add("farm", Vector2(0, 0))
+	var a: Dictionary = g.add("mill", Vector2(0, 270))
+	var b: Dictionary = g.add("mill", Vector2(150, 270))
+	var c: Dictionary = g.add("mill", Vector2(300, 270))
+	var far: Dictionary = g.add("mill", Vector2(600, 270))
+	var shop: Dictionary = g.add("market", Vector2(0, 540))
+	farm.tier = 8
+	shop.tier = 8
+	b.tier = 3
+	g.link(farm, a)
+	g.link(b, shop)
+	g.solve()
+	check(g.row(a).size() == 3 and g.row(far).size() == 1, "copies side by side are strapped, one further off is not")
+	check(near(g.busy(a), 1.0) and near(g.busy(b), 1.0) and near(g.busy(c), 1.0) and g.run[far.id] == 0.0, "one link in and one out runs the whole row")
+	check(near(g.run[b.id], g.run[a.id] * 2.25) and near(g.gets(b, "wheat"), g.needs(b, "wheat")), "each does its part, by size")
+	check(near(g.run[a.id] + g.run[b.id] + g.run[c.id], g.run[shop.id]), "and nothing is made up on the way")
+	check(g.state(c).contains("full speed") and not g.flags.has(c.id), "a card without its own link says it works")
+	check(g.cant_link(farm, c).contains("strapped") and g.link(c, shop) == null, "the same link twice is refused")
+	farm.tier = 1
+	g.dirty = true
+	g.solve()
+	check(near(g.gets(a, "wheat") + g.gets(b, "wheat") + g.gets(c, "wheat"), g.capacity(farm)) and [a, b, c].all(func(n): return g.flags[n.id][2] == "wheat") and near(g.flags[b.id][4], g.needs(b, "wheat")), "short of wheat, all of them say so")
+	var whole: float = g.rate
+	var g2 := Lab.new()
+	g2.from_dict(JSON.parse_string(JSON.stringify(g.to_dict(), "", true, true)))
+	g2.solve()
+	check(near(g2.rate, whole) and g2.links.size() == 2, "a saved row goes on")
+	g.sell(b)
+	g.solve()
+	check(g.links.size() == 2 and g.links.any(func(l): return l.a == a.id and l.b == shop.id), "selling the linked one hands its link on")
+	check(g.row(a).size() == 1 and g.run.get(c.id, 0.0) == 0.0, "a gap ends the row")
+	c.pos = Vector2(150, 270)
+	g.moved()
+	g.solve()
+	check(g.row(a).size() == 2 and g.run[c.id] > 0.0, "moved against the other, it joins in")
+	check(g.beside("mill", Vector2(330, 290)) == Vector2(300, 270) and g.beside("mill", Vector2(375, 290)) == Vector2.INF and g.beside("farm", Vector2(330, 290)) == Vector2.INF, "let go close by, it goes right beside a copy")
+	# links from before the straps stay, and add nothing
+	var d := g.to_dict()
+	d.links.append({"id": 90, "a": c.id, "b": shop.id})
+	var g3 := Lab.new()
+	g3.from_dict(JSON.parse_string(JSON.stringify(d, "", true, true)))
+	g3.solve()
+	check(g3.links.size() == 3 and near(g3.rate, g.rate), "older links in a row stay, at the same pace: %.2f and %.2f" % [g3.rate, g.rate])
+	# Forges
+	var f := Lab.new()
+	f.hall = 12
+	var fe: Dictionary = f.add("iron_mine", Vector2(0, 0))
+	var co: Dictionary = f.add("copper_mine", Vector2(300, 0))
+	var x: Dictionary = f.add("smelter", Vector2(0, 270))
+	var y: Dictionary = f.add("smelter", Vector2(150, 270))
+	f.link(fe, x)
+	f.solve()
+	check(x.kind == "iron_smelter" and y.kind == "iron_smelter" and f.row(x).size() == 2 and f.cant_link(co, y).contains("busy"), "a strapped Forge smelts the same ore")
+	var z: Dictionary = f.add("smelter", Vector2(600, 270))
+	f.link(co, z)
+	z.pos = Vector2(300, 270)
+	f.moved()
+	f.solve()
+	check(f.row(x).size() == 2 and z.kind == "smelter" and f.ore_of(z) == "copper_ore", "Forges with other ores aren't strapped")
+	var e1: Dictionary = f.add("export", Vector2(0, 540))
+	var e2: Dictionary = f.add("export", Vector2(150, 540))
+	check(f.row(e1).size() == 1 and f.row(e2).size() == 1, "nor are Exports, which each send their own good")
+	# any board: strapping never makes more than the cards can do
+	var off := []
+	for seed_ in 40:
+		var r := Lab.new()
+		r.rng.seed = seed_
+		r.hall = 24
+		var ks := ["farm", "mill", "forest", "kiln", "bakery", "carpenter", "market", "store"]
+		for i in ks.size():
+			var at := 0
+			for j in r.rng.randi_range(1, 4):
+				r.add(ks[i], Vector2(at, i * 270)).tier = r.rng.randi_range(1, 6)
+				at += 150 * r.rng.randi_range(1, 2)
+		for n in r.nodes:
+			for m in r.nodes:
+				if r.rng.randf() < 0.3:
+					r.link(n, m)
+		r.solve()
+		var made := {}
+		var used := {}
+		for n in r.nodes:
+			if r.run.get(n.id, 0.0) > r.capacity(n) * 1.001 and not Lab.is_store(n.kind):
+				off.append([seed_, n.kind, "does too much"])
+			var out: String = Lab.CARDS[n.kind].out
+			if out != "":
+				made[out] = made.get(out, 0.0) + r.run[n.id]
+			for t in r.takes(n):
+				if absf(r.gets(n, t) - r.run[n.id] * r.takes(n)[t]) > maxf(r.gets(n, t), 0.05) * 0.001:
+					off.append([seed_, n.kind, "gets", r.gets(n, t), "uses", r.run[n.id] * r.takes(n)[t]])
+		for l in r.links:
+			used[r._good(l)] = used.get(r._good(l), 0.0) + r.carry[l.id]
+		for t in made:
+			if absf(made[t] - used.get(t, 0.0)) > made[t] * 0.001 + 1e-6:
+				off.append([seed_, t, "made", made[t], "sent", used.get(t, 0.0)])
+	check(off.is_empty(), "40 random boards of rows add up: %s" % [off.slice(0, 6)])
+
+
+func _tangle(from: int, to: int) -> void:
+	# wires bring just what their cards use, even on a hopeless tangle
+	for seed_ in range(from, to):
+		var g := Lab.new()
+		g.rng.seed = seed_
+		g.hall = g.rng.randi_range(1, 24)
+		for good in Lab.ITEMS:
+			g.stock[good] = [0.0, 50.0, 1.0e9][g.rng.randi_range(0, 2)]
+		for i in 12:
+			var ex: Dictionary = g.add("export", Vector2.ZERO)
+			ex.good = ["", "all", Lab.ITEMS.keys()[g.rng.randi_range(0, Lab.ITEMS.size() - 1)]][g.rng.randi_range(0, 2)]
+			ex.keep = [0.0, 0.5, 1.0][g.rng.randi_range(0, 2)]
+		for id in Lab.CARDS:
+			for i in g.rng.randi_range(1, 2):
+				g.add(id, Vector2.ZERO).tier = g.rng.randi_range(1, 4)
+		for x in g.nodes:
+			for y in g.nodes:
+				if g.rng.randf() < 0.6:
+					g.link(x, y)
+		g.solve()
+		for n in g.nodes:
+			var out := 0.0
+			for l in g.links:
+				if l.a == n.id:
+					out += g.carry[l.id]
+			if not Lab.is_sink(n.kind) and not Lab.is_export(n.kind) and (out > g.run[n.id] * 1.001 + 1e-6 or out > g.full[n.id] * 1.001):
+				check(false, "seed %d %s sends more than it makes" % [seed_, n.kind])
+			for i in g.takes(n):
+				var in_ := 0.0
+				in_ += g.gets(n, i)
+				var use: float = g.run[n.id] * g.takes(n)[i]
+				if absf(in_ - use) > 0.001 * maxf(use, 0.05):
+					check(false, "seed %d %s takes %.3f %s but uses %.3f" % [seed_, n.kind, in_, i, use])
+		var moved := {}
+		for l in g.links:
+			if Lab.is_store(g.node_by_id(l.b).kind):
+				moved[g._good(l)] = moved.get(g._good(l), 0.0) + g.carry[l.id]
+			if l.has("g"):
+				moved[l.g] = moved.get(l.g, 0.0) - g.carry[l.id]
+			for sg in g.sold.get(l.id, {}):   # sold from the pile at a Market
+				moved[sg] = moved.get(sg, 0.0) - g.sold[l.id][sg]
+		for good in moved:
+			if not near(g.into.get(good, 0.0) - g.off.get(good, 0.0), moved[good]):
+				check(false, "seed %d the pile of %s doesn't add up" % [seed_, good])
+			if g.stock[good] == 0.0 and moved[good] < -0.001:
+				check(false, "seed %d an empty pile of %s gives %.3f" % [seed_, good, moved[good]])
+			if g.stock[good] == 1.0e9 and moved[good] > maxf(0.05 * g.into.get(good, 0.0), 0.2):
+				check(false, "seed %d a full pile of %s takes %.3f" % [seed_, good, moved[good]])
