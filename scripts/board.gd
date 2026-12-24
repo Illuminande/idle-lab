@@ -10,14 +10,14 @@ const ITEMS := Data.ITEMS
 const CARD := Lab.SIZE
 
 const TEXT := Color("#e6e1d6")
-const DIM := Color("#a0a5ae")
+const DIM := Color("#aea595")
 const GOLD := Color("#e0b050")
 const BAD := Color("#e58a70")
 
 const BAR_H := 92.0
-const NAV_H := 84.0
-const TRAY_H := 334.0
-const TRAY_CARDS := 128.0     # how far down the tray its cards start
+const NAV_H := 104.0
+const TRAY_H := 346.0
+const TRAY_CARDS := 140.0     # how far down the tray its cards start
 const PANEL_H := 430.0
 const SELL_W := 132.0
 const FOOT := 38.0           # the strip at the bottom of a card: links are dragged out of it
@@ -43,6 +43,8 @@ var hits: Array = []         # {rect, act, arg}: buttons as last drawn
 var toast := ""
 var toast_t := 0.0
 var toast_col := TEXT
+var toast_age := 0.0
+var fresh := {}              # cards that just opened, until the player has seen them
 
 var mode := ""               # "", "card", "wire", "pull", "pan", "tray", "new", "button", "pinch", "done"
 var finger_id := -1
@@ -72,6 +74,7 @@ func say(t: String, col := TEXT, secs := 2.6) -> void:
 	toast = t
 	toast_col = col
 	toast_t = secs
+	toast_age = 0.0
 
 
 ## 1234567 -> "1.23M"
@@ -583,6 +586,7 @@ func _lift(k: String) -> void:
 	mode = "done"
 	if k == "":
 		return
+	fresh.erase(k)
 	if not lab.open(k):
 		say("%s opens at Town Hall level %d." % [CARDS[k].name, CARDS[k].hall], TEXT)
 	elif lab.credits < lab.cost(k) or not lab.has_goods(lab.goods_for(k)):

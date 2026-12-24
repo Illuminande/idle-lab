@@ -328,9 +328,10 @@ func run() -> void:
 		m.lay_wires()
 	print("INFO laying every link: %.1f ms" % ((Time.get_ticks_usec() - began) / 5000.0))
 	check(clash == 0, "no wire runs behind a card on the tidy board: %d" % clash)
-	for p in ["goods", "relics", "menu"]:
+	for p in ["goods", "menu", "relics"]:   # relics hang under the menu
 		await press("tab", p)
 		await shot("8_" + p)
+	await press("tab", "menu")
 	await press("mine")
 	check(m.lab.hall == 2 and not m.testing, "back on my own board")
 	var old: Dictionary = JSON.parse_string(FileAccess.get_file_as_string("res://tests/save_v1.json"))

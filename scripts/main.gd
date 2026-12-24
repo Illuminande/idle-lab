@@ -5,16 +5,21 @@ const Icons = preload("res://scripts/icons.gd")
 const Save = preload("res://scripts/save.gd")
 const Trial = preload("res://scripts/trial.gd")
 
-const BG := Color("#1b1e24")
-const SHEET := Color("#23272f")
-const FACE := Color("#2a2f38")
-const LINE := Color("#3b414c")
+const Ground = preload("res://scripts/ground.gd")
+
+const BG := Color("#1c1b1a")
+const SHEET := Color("#292521")
+const FACE := Color("#37312a")
+const LINE := Color("#4d453a")
 const FULL := Color("#8dbcec")   # the label of a card whose goods have nowhere to go
 const PAPER := Color("#decda7")
 const INK := Color("#33281c")
+const LAND := Color("#ae9d7b")   # the old paper the board lies on, darker than the cards
 const SOFT := Color("#665338")
 const WAX := Color("#a8362a")
-const TABS := [["", "Cards"], ["goods", "Goods"], ["relics", "Relics"], ["menu", "Menu"]]
+const HONEY := Color("#7a5310")  # gold, for words on paper
+const SEA := Color("#365a86")
+const TABS := [["", "Cards", "cards"], ["goods", "Goods", "coffer"], ["menu", "Menu", "menu"]]
 const GUIDE := ["Drag from the bottom of the Copper Mine to the Forge.",
 	"Now from the bottom of the Forge to the Market. That brings in coins for new cards.",
 	"Drag a Forest up from the tray.",
@@ -39,6 +44,9 @@ var save_t := 0.0
 var paused_at := 0.0
 var testing := false         # on a throwaway board
 var fast := 1
+var ground: Ground
+var notice_was := []
+var notice_age := 0.0
 var asking := ""            # what the message box wants a yes for
 
 
@@ -50,6 +58,8 @@ func _ready() -> void:
 	for k in CARDS:
 		if CARDS[k].out != "":
 			source[CARDS[k].out] = "bar" if Lab.is_forge(k) else CARDS[k].icon
+	ground = Ground.new(self, smooth)
+	add_child(ground)
 	get_tree().quit_on_go_back = false
 	RenderingServer.set_default_clear_color(BG)
 	for arg in OS.get_cmdline_user_args():
@@ -129,8 +139,7 @@ func _catch_up(seconds: float) -> void:
 	notice = ["While you were away"]
 	if got.hall > 0:
 		notice.append_array(["The Town Hall grew to level %d" % lab.hall])
-		for lv in range(lab.hall - got.hall + 1, lab.hall + 1):
-			notice.append_array(hall_news(lv))
+		notice.append_array(hall_opens(lab.hall - got.hall + 1, lab.hall))
 		notice.append(hall_wants())
 	if got.credits > 0.0:
 		notice.append("+%s coins" % fmt(got.credits))
@@ -167,7 +176,7 @@ func _process(delta: float) -> void:
 		lab.advance(minf(delta, 0.25) * (fast - 1), 60.0)
 	for e in lab.events:
 		if e.k == "hall":
-			notice = ([] if notice.is_empty() else notice + ["* * *"]) + ["Town Hall level %d" % e.lv] + hall_news(e.lv) + [hall_wants()]
+			notice = ([] if notice.is_empty() else notice + ["* * *"]) + ["Town Hall level %d" % e.lv] + hall_opens(e.lv, e.lv) + [hall_wants()]
 			_buzz()
 		elif e.k == "relic":
 			say("Relic found: %s. %s." % [Lab.RELICS[e.id][0], Lab.relic_text(e.id)], GOLD, 8.0)
@@ -183,10 +192,36 @@ func _process(delta: float) -> void:
 			glow.erase(id)
 	_guide_on()
 	toast_t -= delta
+	toast_age += delta
+	notice_age += delta
+	if notice != notice_was:
+		notice_was = notice.duplicate()
+		notice_age = 0.0
+	ground.follow(delta)
 	save_t += delta
 	if save_t >= 10.0:
 		save_game()
 	queue_redraw()
+
+
+## The same for the message box: the new cards themselves, to look at.
+func hall_opens(from: int, to: int) -> Array:
+	var cards := []
+	var ores := []
+	for lv in range(from, to + 1):
+		for k in Lab.opens(lv):
+			if Lab.is_forge(k):
+				ores.append(ITEMS[Lab.ORES.find_key(k)][0])
+			else:
+				cards.append(k)
+				fresh[k] = true
+	var out := []
+	if not cards.is_empty():
+		out.append("%d new card%s to build" % [cards.size(), "" if cards.size() == 1 else "s"])
+		out.append({"cards": cards.slice(-10)})
+	if not ores.is_empty():
+		out.append("The Forge can now smelt %s." % listed(ores))
+	return out
 
 
 ## What a Town Hall level brings.
@@ -240,15 +275,15 @@ func until(need: Dictionary, coins := 0.0) -> String:
 
 
 ## Goods as pictures with have/need, side by side. Red where there are too few.
-func bill(at: Vector2, width: float, need: Dictionary, size: int, on_gold := false) -> void:
+func bill(at: Vector2, width: float, need: Dictionary, size: int, on_paper := false) -> void:
 	var w := width / maxf(1.0, need.size())
 	var i := 0
 	for g in need:
 		var have: float = floorf(lab.stock.get(g, 0.0))
 		var ok: bool = have >= need[g]
 		var p := at + Vector2(w * i, 0)
-		icon(source[g], p + Vector2(0, -size * 0.95), size + 4, BG if on_gold else Color(ITEMS[g][2]))
-		text(p + Vector2(size + 10, 0), "%s/%s %s" % [fmt(have), fmt(need[g]), ITEMS[g][0]], size, BG if on_gold else TEXT if ok else BAD, 0, w - size - 20)
+		icon(source[g], p + Vector2(0, -size * 0.95), size + 4, dye(g) if on_paper else Color(ITEMS[g][2]))
+		text(p + Vector2(size + 10, 0), "%s/%s %s" % [fmt(have), fmt(need[g]), ITEMS[g][0]], size, (INK if ok else WAX) if on_paper else TEXT if ok else BAD, 0, w - size - 20)
 		i += 1
 
 
@@ -292,10 +327,17 @@ func act(what: String, arg = null) -> void:
 			chosen = null
 			picked = null
 		"skill":
+			for k in tray_kinds():
+				if tray_skill != arg:
+					fresh.erase(k)
 			tray_skill = arg
 			tray_x = 0.0
 			tray_tip = ""
 		"ok":
+			if notice.any(func(t): return t is Dictionary):   # the new cards are what the tray shows next
+				tray_skill = CARDS[fresh.keys()[0]].skill if not fresh.is_empty() else tray_skill
+				tray_x = 0.0
+				tray_tip = ""
 			notice = []
 			asking = ""
 		"erase":
@@ -312,6 +354,7 @@ func act(what: String, arg = null) -> void:
 			tray_tip = ""
 			tray_x = 0.0
 			glow.clear()
+			fresh.clear()
 			load_game()
 			save_game()
 			say("A fresh start.", GOLD)
@@ -402,17 +445,43 @@ func fold(t: String, size: int, width: float) -> Array:
 
 
 func icon(k: String, at: Vector2, s: float, col: Color) -> void:
-	if not icon_tex.has(k):
-		var im := Image.create(8, 8, false, Image.FORMAT_RGBA8)
-		im.fill(Color(1, 1, 1, 0))
-		var rows: Array = Icons.ICONS[k]
-		for y in rows.size():
-			for x in rows[y].length():
-				if rows[y][x] == "#":
-					im.set_pixel(x, y, Color.WHITE)
+	var key := [k, col.to_rgba32() | 255]
+	if not icon_tex.has(key):
+		var im := Image.create(16, 16, false, Image.FORMAT_RGBA8)
+		im.fill(Color(col, 0.0))
+		shade(im, Icons.ICONS[k], Vector2i.ZERO, Color(col, 1.0))
 		im.resize(64, 64, Image.INTERPOLATE_NEAREST)
-		icon_tex[k] = ImageTexture.create_from_image(im)
-	draw_texture_rect(icon_tex[k], Rect2(at, Vector2(s, s)), false, col)
+		im.generate_mipmaps()
+		icon_tex[key] = ImageTexture.create_from_image(im)
+	draw_texture_rect(icon_tex[key], Rect2(at, Vector2(s, s)), false, Color(1, 1, 1, col.a))
+
+
+## Puts a picture's dots into an image: one colour, with a lit edge and a shaded one.
+static func shade(im: Image, rows: Array, at: Vector2i, col: Color) -> void:
+	var tones := {"o": col.lightened(0.28), "#": col, "x": col.darkened(0.3)}
+	for y in rows.size():
+		for x in rows[y].length():
+			if tones.has(rows[y][x]):
+				im.set_pixel(at.x + x, at.y + y, tones[rows[y][x]])
+
+
+## Twice as many dots, with the steps in slanted lines filled in (the old Scale2x way).
+static func smooth(rows: Array) -> Dictionary:
+	var dot := func(x: int, y: int) -> bool: return y >= 0 and y < rows.size() and x >= 0 and x < rows[y].length() and rows[y][x] == "#"
+	var out := {}
+	for y in 8:
+		for x in 8:
+			var me: bool = dot.call(x, y)
+			var a: bool = dot.call(x, y - 1)
+			var b: bool = dot.call(x + 1, y)
+			var c: bool = dot.call(x - 1, y)
+			var d: bool = dot.call(x, y + 1)
+			var four := [a if c == a and c != d and a != b else me, b if a == b and a != c and b != d else me,
+				c if d == c and d != b and c != a else me, d if b == d and b != a and d != c else me]
+			for i in 4:
+				if four[i]:
+					out[Vector2i(x * 2 + i % 2, y * 2 + i / 2)] = true
+	return out
 
 
 ## 8000 -> "2h 13m"
@@ -448,6 +517,40 @@ func box(r: Rect2, col: Color, edge := Color.TRANSPARENT, thick := 0, round_ := 
 		b.draw_center = col.a > 0.0
 		boxes[key] = b
 	draw_style_box(boxes[key], r)
+
+
+## A good's own colour, dark enough for paper.
+static func dye(good: String) -> Color:
+	var c := Color(ITEMS[good][2])
+	return Color.from_hsv(c.h, minf(1.0, c.s * 1.3), minf(c.v, 0.5))
+
+
+## A strip of paper like the cards are made of. Everything to press or read is on one.
+func slip(r: Rect2, col := PAPER, round_ := 10) -> void:
+	var key := ["slip", col, round_]
+	if not boxes.has(key):
+		var b := StyleBoxFlat.new()
+		b.bg_color = col
+		b.border_color = col.darkened(0.3)
+		b.border_width_bottom = 4
+		b.set_corner_radius_all(round_)
+		b.corner_detail = 5
+		b.shadow_color = Color(0, 0, 0, 0.35)
+		b.shadow_size = 5
+		b.shadow_offset = Vector2(0, 4)
+		boxes[key] = b
+	draw_style_box(boxes[key], r)
+
+
+## 0 to 1, a little past it, and back: how things pop up.
+static func pop(t: float) -> float:
+	var x := clampf(t, 0.0, 1.0) - 1.0
+	return 1.0 + 2.2 * x * x * x + 1.2 * x * x
+
+
+## Draws what follows bigger or smaller around a point. Vector2.ONE and no shift puts it back.
+func swell(c: Vector2, s: float, lean := 0.0) -> void:
+	draw_set_transform(c - (c * s).rotated(lean), lean, Vector2(s, s))
 
 
 ## What a shop sells now: [good, coins a second], the best first.
@@ -558,14 +661,16 @@ func card(at: Vector2, kind: String, line: String, line_col: Color, dim := false
 	text(at + Vector2(9, 25), c.name, 17, Color(INK, fade), 1, CARD.x - 18, true)
 	var art := Rect2(at + Vector2(8, 31), Vector2(CARD.x - 16, CARD.y - FOOT - 35 - rows.size() * 20))
 	var head := 0.0 if flag.is_empty() else 24.0
-	var big := minf(64.0 if n.is_empty() else 56.0, art.size.y - head - 4.0)
+	var big := minf(64.0 if n.is_empty() else 48.0, art.size.y - head - 4.0)
 	var pic := Vector2(art.get_center().x - big * 0.5, art.end.y - 2 - big if head > 0 or art.size.y < 72 else art.get_center().y - big * 0.5 + 2)
 	if busy > 0.01 and n.get("left", 0.0) <= 0.0:
 		pic.y -= absf(sin(clock * 2.5 + at.x)) * 2.0
 	var sends: String = n.get("good", "")
 	icon(source[sends] if ITEMS.has(sends) else c.icon, pic, big, Color(ink, fade))
+	if c.icon == "vein":   # a lump of what this mine digs up, since the mines share a picture
+		icon("clay", pic + Vector2(big * 0.58, big * 0.56), big * 0.46, Color(dye(c.out), fade))
 	if not flag.is_empty():
-		draw_rect(Rect2(art.position, Vector2(art.size.x, 23)), WAX if flag[0] == "in" else Color("#365a86"))
+		draw_rect(Rect2(art.position, Vector2(art.size.x, 23)), WAX if flag[0] == "in" else SEA)
 		text(art.position + Vector2(4, 17), flag[1] if flag.size() < 5 else "low on %s" % flag[1], 16, Color("#fff6e4"), 1, art.size.x - 8, true)
 	if not n.is_empty() and not Lab.is_export(kind):
 		text(Vector2(art.position.x + 3, art.end.y - 4), "level" if Lab.is_hall(kind) else "size", 12, Color(SOFT, fade))
@@ -574,12 +679,12 @@ func card(at: Vector2, kind: String, line: String, line_col: Color, dim := false
 	draw_rect(Rect2(at.x + 12, y, CARD.x - 24, 1), Color(ink, 0.5 * fade))
 	y += 1
 	for r in rows:
-		var say_col := Color(WAX if r[3] == BAD else Color("#365a86") if r[3] == FULL else SOFT if r[3] == DIM else INK, fade)
+		var say_col := Color(WAX if r[3] == BAD else SEA if r[3] == FULL else SOFT if r[3] == DIM else INK, fade)
 		if r[0] != "":
 			var number: bool = r[2] != "" and r[1] != ""
 			if number:
 				text(Vector2(at.x + 11, y + 16), r[1], 15, Color(INK, fade), 0, 14, true)
-			icon(source[r[0]], Vector2(at.x + (25 if number else 12), y + 3), 16, Color(INK.lerp(PAPER, 0.15), fade))
+			icon(source[r[0]], Vector2(at.x + (24 if number else 11), y + 2), 18, Color(dye(r[0]), fade))
 			text(Vector2(at.x + 44, y + 16), r[2], 15, say_col, 2, CARD.x - 55, r[3] == BAD)
 		else:
 			text(Vector2(at.x + 9, y + 16), r[1], 14, say_col, 1, CARD.x - 18)
@@ -600,19 +705,15 @@ func card(at: Vector2, kind: String, line: String, line_col: Color, dim := false
 func parcels(pts: PackedVector2Array, from: float, gap: float, good: String, col: Color) -> void:
 	var key := "parcel " + good
 	if not icon_tex.has(key):
-		var im := Image.create(80, 80, false, Image.FORMAT_RGBA8)
-		im.fill(Color(BG, 0.0))
-		for rim in [true, false]:
-			var rows: Array = Icons.ICONS[source[good]]
-			for y in rows.size():
-				for x in rows[y].length():
-					if rows[y][x] == "#":
-						var r := Rect2i(8 + x * 8, 8 + y * 8, 8, 8)
-						if rim:
-							im.fill_rect(Rect2i(r.position - Vector2i(8, 0), Vector2i(24, 8)), BG)
-							im.fill_rect(Rect2i(r.position - Vector2i(0, 8), Vector2i(8, 24)), BG)
-						else:
-							im.fill_rect(r, col)
+		var im := Image.create(20, 20, false, Image.FORMAT_RGBA8)
+		im.fill(Color(INK, 0.0))
+		var rows: Array = Icons.ICONS[source[good]]
+		for y in 16:
+			for x in 16:
+				if rows[y][x] != ".":
+					im.fill_rect(Rect2i(x, y, 5, 5), INK)
+		shade(im, rows, Vector2i(2, 2), col)
+		im.resize(80, 80, Image.INTERPOLATE_NEAREST)
 		icon_tex[key] = ImageTexture.create_from_image(im)
 	var seen := Rect2(cam, vs / zoom).grow(20)
 	var left := from
@@ -683,6 +784,7 @@ func foot_fill(n: Dictionary) -> float:
 
 ## The gold edge of a card that is chosen or can take a wire.
 func ring(r: Rect2) -> void:
+	box(r.grow(6), Color.TRANSPARENT, Color(INK, 0.55), 7, 15)
 	box(r.grow(4), Color.TRANSPARENT, GOLD, 4, 14)
 
 
@@ -701,7 +803,6 @@ func _draw() -> void:
 			_tray()
 		_over()
 	else:
-		draw_rect(Rect2(0, 0, vs.x, vs.y), BG)
 		match page:
 			"goods": _goods()
 			"relics": _relics()
@@ -721,24 +822,27 @@ func _board() -> void:
 		var b := world(vs)
 		for i in int((b.x - a.x) / g) + 1:
 			for j in int((b.y - a.y) / g) + 1:
-				draw_rect(Rect2(a + Vector2(i, j) * g - Vector2(1.5, 1.5), Vector2(3, 3)), LINE)
+				draw_rect(Rect2(a + Vector2(i, j) * g - Vector2(1.5, 1.5), Vector2(3, 3)), Color(INK, 0.35))
 	for l in lab.links:
 		var pts: PackedVector2Array = paths.get(l.id, PackedVector2Array())
 		if pts.size() < 2:
 			continue
 		var col := Color(ITEMS[good_of(l)][2]) if good_of(l) != "" else GOLD
+		var line := dye(good_of(l)) if good_of(l) != "" else HONEY
 		var flow: float = lab.carry.get(l.id, 0.0)
 		if picked == l.id:
-			draw_polyline(curves.get(l.id, pts), TEXT, 11.0, true)
+			draw_polyline(curves.get(l.id, pts), PAPER, 13.0, true)
 		if not curves.has(l.id):
 			curves[l.id] = curve(pts)
-		draw_polyline(curves[l.id], col.lerp(BG, 0.35 if flow > 0.0 else 0.7), 5.0, true)
+		draw_polyline(curves[l.id], line.lerp(LAND, 0.12 if flow > 0.0 else 0.55), 5.0, true)
 		if flow > 0.0:
 			if good_of(l) != "":
 				parcels(curves[l.id], fposmod(clock * 60.0, 120.0), 120.0, good_of(l), col.lightened(0.25))
 			else:
-				arrows(curves[l.id], fposmod(clock * 60.0, 56.0), 56.0, col.lightened(0.35))
+				arrows(curves[l.id], fposmod(clock * 60.0, 56.0), 56.0, INK)
 	var seen := Rect2(cam, vs / zoom).grow(20)
+	if zoom > 0.35:
+		motes(seen.grow(60))
 	for n in lab.nodes:
 		if seen.intersects(Rect2(n.pos, CARD)):
 			_node(n)
@@ -748,7 +852,7 @@ func _board() -> void:
 		var good := Lab.out_of(held)
 		if Lab.is_export(held.kind) and held.good == "" and to and not Lab.is_shop(to.kind) and not Lab.is_hall(to.kind) and lab.cant_link(held, to) == "":
 			good = lab._from_pile(to)
-		var col := Color(ITEMS[good][2]) if good != "" else TEXT
+		var col := dye(good) if good != "" else INK
 		var goal := Rect2(to.pos, CARD) if to and lab.cant_link(held, to) == "" else Rect2(world(finger), Vector2.ZERO)
 		var pts := route(Rect2(held.pos, CARD), goal, held.id if goal.size.x > 0.0 else -1)
 		if pts.size() > 1:
@@ -758,6 +862,20 @@ func _board() -> void:
 	draw_set_transform(Vector2.ZERO)
 
 
+## Specks that drift up from cards at work: sparks, bubbles, chaff. Idle cards have none.
+func motes(seen: Rect2) -> void:
+	for n in lab.nodes:
+		if lab.run.get(n.id, 0.0) <= 0.0 or not seen.has_point(n.pos + CARD * 0.5):
+			continue
+		var col := tint(n.kind).lerp(INK, 0.45)
+		for i in 3:
+			var t := fposmod(clock * (0.22 + 0.04 * i) + n.id * 0.37 + i * 0.29, 1.0)
+			var x := fposmod(n.id * 0.61 + i * 0.27 + floorf(clock * (0.22 + 0.04 * i) + n.id * 0.37 + i * 0.29) * 0.43, 1.0)
+			var at: Vector2 = n.pos + Vector2(8 + x * (CARD.x - 16) + sin(t * 6.0 + i) * 7.0, 4 - t * 58.0)
+			var s := 6.0 - t * 3.0
+			draw_rect(Rect2(at - Vector2(s, s) * 0.5, Vector2(s, s)), Color(col, 0.4 * (1.0 - t)))
+
+
 func _node(n: Dictionary) -> void:
 	var aim: bool = mode == "wire" and moved and held != n
 	var takes: bool = aim and lab.cant_link(held, n) == ""
@@ -765,7 +883,7 @@ func _node(n: Dictionary) -> void:
 	var flag: Array = lab.flags.get(n.id, [])
 	card(n.pos, n.kind, foot_line(n), TEXT if r > 0.0 or Lab.is_store(n.kind) else DIM, aim and not takes, foot_fill(n), flag, n)
 	if glow.has(n.id):
-		box(Rect2(n.pos, CARD).grow(10.0 * (1.0 - glow[n.id])), Color.TRANSPARENT, GOLD, 4, 14)
+		box(Rect2(n.pos, CARD).grow(10.0 * (1.0 - glow[n.id])), Color.TRANSPARENT, WAX, 4, 14)
 	if takes or chosen == n.id:
 		ring(Rect2(n.pos, CARD))
 
@@ -775,8 +893,8 @@ func _over() -> void:
 	if picked != null and lab.links.any(func(l): return l.id == picked):
 		var c := (screen(picked_at) - Vector2(0, 60)).clamp(Vector2(90, top() + 40), Vector2(vs.x - 90, low() - 40))
 		var r := Rect2(c - Vector2(85, 30), Vector2(170, 60))
-		box(r, BAD)
-		text(Vector2(r.position.x, c.y + 8), "Remove link", 22, BG, 1, r.size.x, true)
+		slip(r, WAX)
+		text(Vector2(r.position.x, c.y + 8), "Remove link", 22, PAPER, 1, r.size.x, true)
 		button(r, "cut")
 	if mode == "new":
 		draw_set_transform(finger - Vector2(0, CARD.y * 0.25), -0.06, Vector2(1.06, 1.06))
@@ -784,21 +902,21 @@ func _over() -> void:
 		draw_set_transform(Vector2.ZERO)
 	if mode in ["", "button"]:
 		var f := Rect2(vs.x - 76, low() - 76, 60, 60)
-		draw_rect(f, SHEET)
+		slip(f)
 		for s in [Vector2(-1, -1), Vector2(1, -1), Vector2(1, 1), Vector2(-1, 1)]:
 			var q: Vector2 = f.get_center() + s * 14
-			draw_polyline(PackedVector2Array([q - Vector2(s.x * 10, 0), q, q - Vector2(0, s.y * 10)]), DIM, 3.0)
+			draw_polyline(PackedVector2Array([q - Vector2(s.x * 10, 0), q, q - Vector2(0, s.y * 10)]), INK, 3.0)
 		button(f, "fit")
 	if lab.guide >= 0:
 		_guide()
 
 
 func _guide() -> void:
-	draw_rect(Rect2(16, top() + 12, vs.x - 32, 92), SHEET)
-	draw_rect(Rect2(16, top() + 12, 5, 92), GOLD)
+	slip(Rect2(16, top() + 12, vs.x - 32, 92))
+	draw_rect(Rect2(28, top() + 28, 4, 56), WAX)
 	var rows := fold(GUIDE[lab.guide], 25, vs.x - 80)
 	for i in rows.size():
-		text(Vector2(40, top() + 67 - (rows.size() - 1) * 16 + i * 32), rows[i], 25, TEXT)
+		text(Vector2(40, top() + 67 - (rows.size() - 1) * 16 + i * 32), rows[i], 25, INK)
 	if mode != "":
 		return
 	var a := Vector2.INF
@@ -810,7 +928,7 @@ func _guide() -> void:
 			if x and y:
 				a = screen(out_port(x) - Vector2(0, FOOT * 0.5))
 				b = screen(y.pos + CARD * 0.5)
-				draw_rect(Rect2(screen(x.pos + Vector2(0, CARD.y - FOOT)), Vector2(CARD.x, FOOT) * zoom).grow(4 + 2 * sin(clock * 5.0)), GOLD, false, 4.0)
+				draw_rect(Rect2(screen(x.pos + Vector2(0, CARD.y - FOOT)), Vector2(CARD.x, FOOT) * zoom).grow(4 + 2 * sin(clock * 5.0)), WAX, false, 4.0)
 		2, 3:
 			var kind: String = "forest" if lab.guide == 2 else "carpenter"
 			if first(kind) != null:
@@ -829,17 +947,18 @@ func _guide() -> void:
 			if chosen == null:
 				for n in lab.nodes:
 					if lab.can_grow(n) and lab.building(n) == null and lab.has_goods(lab.up_cost(n)):
-						draw_rect(Rect2(screen(n.pos), CARD * zoom).grow(6 + 4 * sin(clock * 5.0)), GOLD, false, 4.0)
+						draw_rect(Rect2(screen(n.pos), CARD * zoom).grow(6 + 4 * sin(clock * 5.0)), WAX, false, 4.0)
 	if a != Vector2.INF:
 		var t := fposmod(clock * 0.6, 1.0)
 		var d := (b - a).normalized()
-		draw_dashed_line(a, b, Color(GOLD, 0.5), 3.0, 10.0)
+		draw_dashed_line(a, b, Color(WAX, 0.6), 3.0, 10.0)
 		var at := a.lerp(b, smoothstep(0.0, 0.8, t))
-		draw_colored_polygon(PackedVector2Array([at + d * 20, at - d * 14 + d.orthogonal() * 17, at - d * 14 - d.orthogonal() * 17]), Color(GOLD, 1.0 - smoothstep(0.85, 1.0, t)))
+		draw_colored_polygon(PackedVector2Array([at + d * 20, at - d * 14 + d.orthogonal() * 17, at - d * 14 - d.orthogonal() * 17]), Color(WAX, 1.0 - smoothstep(0.85, 1.0, t)))
 
 
 func _bar() -> void:
 	draw_rect(Rect2(0, 0, vs.x, top()), SHEET)
+	draw_rect(Rect2(0, top() - 3, vs.x, 3), LINE)
 	text(Vector2(24, inset_top + 62), fmt(floorf(lab.credits)), 46, TEXT, 0, -1, true)
 	var next := lab.next_built()
 	text(Vector2(24, inset_top + (44 if next > 0.0 else 58)), "+%s/s" % fmt(lab.rate), 28, GOLD, 2, vs.x - 48)
@@ -851,14 +970,20 @@ func _bar() -> void:
 
 func _nav() -> void:
 	draw_rect(Rect2(0, nav_y(), vs.x, vs.y - nav_y()), SHEET)
-	var w := vs.x / TABS.size()
+	draw_rect(Rect2(0, nav_y(), vs.x, 2), LINE)
+	var w := (vs.x - 16) / TABS.size()
 	for i in TABS.size():
-		var r := Rect2(i * w, nav_y(), w, NAV_H)
-		var on: bool = page == TABS[i][0]
-		text(Vector2(r.position.x, nav_y() + 52), TABS[i][1], 26, GOLD if on else DIM, 1, w, on)
+		var r := Rect2(8 + i * w + 5, nav_y() + 11, w - 10, NAV_H - 22)
+		var on: bool = page == TABS[i][0] or (page == "relics" and TABS[i][0] == "menu")
 		if on:
-			draw_rect(Rect2(r.position.x + w * 0.3, nav_y() + 2, w * 0.4, 4), GOLD)
-		button(r, "tab", TABS[i][0])
+			slip(r)
+		else:
+			box(r, FACE)
+		var wide := 44.0 + bold.get_string_size(TABS[i][1], HORIZONTAL_ALIGNMENT_LEFT, -1, 29).x
+		var x := r.get_center().x - wide * 0.5
+		icon(TABS[i][2], Vector2(x, r.get_center().y - 17), 34, INK if on else DIM)
+		text(Vector2(x + 44, r.get_center().y + 10), TABS[i][1], 29, INK if on else DIM, 0, -1, true)
+		button(Rect2(8 + i * w, nav_y(), w, NAV_H), "tab", TABS[i][0])
 
 
 ## "Turns 1 iron ore and 1 charcoal into 1 iron bars."
@@ -884,25 +1009,30 @@ func _tray() -> void:
 	for i in Lab.SKILLS.size():
 		var k: String = Lab.SKILLS.keys()[i]
 		var on := k == tray_skill
-		var r := Rect2(i * w + 3, y + 3, w - 6, 50)
+		var r := Rect2(i * w + 3, y + 5, w - 6, 60)
+		var col := Color(Lab.SKILLS[k].col)
 		if on:
-			draw_rect(r, FACE)
-		draw_rect(Rect2(r.position, Vector2(r.size.x, 5)), Color(Color(Lab.SKILLS[k].col), 1.0 if on else 0.5))
-		text(r.position + Vector2(0, 35), Lab.SKILLS[k].name, 19, TEXT if on else DIM, 1, r.size.x, on)
-		button(r, "skill", k)
+			slip(r, PAPER, 8)
+		else:
+			box(r, FACE, Color.TRANSPARENT, 0, 8)
+		draw_rect(Rect2(r.position + Vector2(9, 9), Vector2(r.size.x - 18, 5)), Color(col.darkened(0.25) if on else col, 1.0 if on else 0.6))
+		text(r.position + Vector2(4, 43), Lab.SKILLS[k].name, 21, INK if on else DIM, 1, r.size.x - 8, on)
+		if fresh.keys().any(func(f): return CARDS[f].skill == k):
+			draw_circle(r.position + Vector2(r.size.x - 9, 7), 9.0 + sin(clock * 4.0), WAX)
+		button(Rect2(i * w, y, w, 68), "skill", k)
 	var tip := "Drag a card up to build it. Tap one to see what it does."
 	if tray_tip != "":
 		tip = "%s: %s" % [CARDS[tray_tip].name, "Smelts whatever ore you link to it, one kind at a time." if tray_tip == Lab.FORGE else recipe(tray_tip)]
-	text(Vector2(18, y + 82), tip, 21, TEXT if tray_tip != "" else DIM, 0, vs.x - 36)
+	text(Vector2(18, y + 94), tip, 21, TEXT if tray_tip != "" else DIM, 0, vs.x - 36)
 	if tray_tip == "":
-		text(Vector2(18, y + 112), "New ones open as the Town Hall grows.", 21, DIM, 0, vs.x - 36)
+		text(Vector2(18, y + 124), "New ones open as the Town Hall grows.", 21, DIM, 0, vs.x - 36)
 	elif not lab.open(tray_tip):
-		text(Vector2(18, y + 112), "Opens at Town Hall level %d." % CARDS[tray_tip].hall, 21, GOLD, 0, vs.x - 36)
+		text(Vector2(18, y + 124), "Opens at Town Hall level %d." % CARDS[tray_tip].hall, 21, GOLD, 0, vs.x - 36)
 	else:
 		var c: float = lab.cost(tray_tip)
 		var need: Dictionary = lab.goods_for(tray_tip)
-		text(Vector2(18, y + 112), "%s coins" % fmt(c), 21, TEXT if lab.credits >= c else BAD, 0, 180)
-		bill(Vector2(200, y + 112), vs.x - 220, need, 21)
+		text(Vector2(18, y + 124), "%s coins" % fmt(c), 21, TEXT if lab.credits >= c else BAD, 0, 180)
+		bill(Vector2(200, y + 124), vs.x - 220, need, 21)
 	var ks := tray_kinds()
 	for i in ks.size():
 		var at := Vector2(16 + i * (CARD.x + 12) - tray_x, y + TRAY_CARDS)
@@ -914,6 +1044,12 @@ func _tray() -> void:
 			card(at, ks[i], "hall %d" % CARDS[ks[i]].hall, TEXT, true)
 		if tray_tip == ks[i]:
 			ring(Rect2(at, CARD))
+		if fresh.has(ks[i]):   # just opened
+			var tag := Rect2(at + Vector2(CARD.x - 50, -12), Vector2(56, 27))
+			swell(tag.get_center(), 1.0 + 0.06 * sin(clock * 4.0), 0.1)
+			box(tag, WAX, Color.TRANSPARENT, 0, 6)
+			text(tag.position + Vector2(3, 20), "new", 18, PAPER, 1, tag.size.x - 6, true)
+			swell(Vector2.ZERO, 1.0)
 	var s := sell_box()
 	draw_rect(Rect2(s.position.x, y + TRAY_CARDS - 8, s.size.x, TRAY_H - TRAY_CARDS + 8), SHEET)
 	var slot := Rect2(s.position.x + 8, y + TRAY_CARDS, s.size.x - 24, CARD.y)
@@ -974,9 +1110,9 @@ func _panel() -> void:
 	var up := Rect2(24, y + 308, vs.x - 254, 102)
 	var busy = lab.building(n)
 	if busy != null:
-		box(up, FACE)
-		text(up.position + Vector2(10, 44), "Building size %d" % busy.get("to", busy.tier + 1), 28, TEXT, 1, up.size.x - 20, true)
-		text(up.position + Vector2(10, 78), "done in %s" % span(busy.left), 22, GOLD, 1, up.size.x - 20)
+		slip(up)
+		text(up.position + Vector2(10, 44), "Building size %d" % busy.get("to", busy.tier + 1), 28, INK, 1, up.size.x - 20, true)
+		text(up.position + Vector2(10, 78), "done in %s" % span(busy.left), 22, WAX, 1, up.size.x - 20)
 	elif lab.can_grow(n):
 		var who: Array = lab.up_who(n)
 		var all: int = lab.row(n).size()
@@ -984,63 +1120,63 @@ func _panel() -> void:
 		var top: int = lab.limit(n)
 		var need: Dictionary = lab.up_cost(n)
 		var can: bool = lab.has_goods(need)
-		box(up, GOLD if can else FACE)
-		text(up.position + Vector2(10, 34), ("Bring %s up to size %d" % ["the small one" if who.size() == 1 else "%d small ones" % who.size(), to] if who.size() < all else ("Upgrade to size %d" % to if all == 1 else "Upgrade all %d to size %d" % [all, to]) + (" of %d" % top if top < Lab.MAX_SIZE else "")), 26, BG if can else DIM, 1, up.size.x - 20, true)
-		bill(up.position + Vector2(14, 63), up.size.x - 20, need, 20, can)
+		slip(up, GOLD if can else PAPER.lerp(SHEET, 0.18))
+		text(up.position + Vector2(10, 34), ("Bring %s up to size %d" % ["the small one" if who.size() == 1 else "%d small ones" % who.size(), to] if who.size() < all else ("Upgrade to size %d" % to if all == 1 else "Upgrade all %d to size %d" % [all, to]) + (" of %d" % top if top < Lab.MAX_SIZE else "")), 26, INK if can else SOFT, 1, up.size.x - 20, true)
+		bill(up.position + Vector2(14, 63), up.size.x - 20, need, 20, true)
 		var gain := "Room grows to %s" % fmt(lab.holds() + who.size() * (Lab.holds_at(to) - Lab.holds_at(who[0].tier))) if Lab.is_store(n.kind) else "Catches up with the row" if who.size() < all else "%s 50%% more" % ["Sells" if Lab.is_shop(n.kind) else "Makes"]
-		text(up.position + Vector2(10, 90), "%s. Takes %s" % [gain, span(lab.time_to_build(to - 1))] if can else until(need), 20, BG if can else DIM, 1, up.size.x - 20)
+		text(up.position + Vector2(10, 90), "%s. Takes %s" % [gain, span(lab.time_to_build(to - 1))] if can else until(need), 20, INK if can else SOFT, 1, up.size.x - 20)
 		button(up, "up")
 	else:
-		box(up, FACE)
+		slip(up)
 		if lab.row(n).size() >= Lab.FULL_ROW:
-			text(up.position + Vector2(10, 60), "As big as it gets", 26, DIM, 1, up.size.x - 20)
+			text(up.position + Vector2(10, 60), "As big as it gets", 26, SOFT, 1, up.size.x - 20)
 		else:
-			text(up.position + Vector2(10, 34), "Size %d is the limit for now" % lab.limit(n), 26, TEXT, 1, up.size.x - 20, true)
-			text(up.position + Vector2(10, 63), "Strap another %s to it" % CARDS[n.kind].name, 20, GOLD, 1, up.size.x - 20)
-			text(up.position + Vector2(10, 90), "or grow the Town Hall", 20, DIM, 1, up.size.x - 20)
+			text(up.position + Vector2(10, 34), "Size %d is the limit for now" % lab.limit(n), 26, INK, 1, up.size.x - 20, true)
+			text(up.position + Vector2(10, 63), "Strap another %s to it" % CARDS[n.kind].name, 20, HONEY, 1, up.size.x - 20)
+			text(up.position + Vector2(10, 90), "or grow the Town Hall", 20, SOFT, 1, up.size.x - 20)
 	_sell_button(y, n)
 
 
 ## What an Export sends, and how much it leaves in storage.
 func _export_foot(y: float, n: Dictionary) -> void:
 	var r := Rect2(24, y + 232, vs.x - 48, 60)
-	box(r, FACE)
-	text(r.position + Vector2(16, 39), "Sends", 22, DIM)
+	slip(r)
+	text(r.position + Vector2(16, 39), "Sends", 22, SOFT)
 	if ITEMS.has(n.good):
-		icon(source[n.good], r.position + Vector2(96, 14), 32, Color(ITEMS[n.good][2]))
-	text(r.position + Vector2(138 if ITEMS.has(n.good) else 96, 39), "all goods" if n.good == "all" else ITEMS[n.good][0] if n.good != "" else "nothing yet", 24, TEXT, 0, r.size.x - 280, true)
-	text(r.position + Vector2(0, 39), "Change" if n.good != "" else "Pick", 24, GOLD, 2, r.size.x - 16, true)
+		icon(source[n.good], r.position + Vector2(96, 12), 32, dye(n.good))
+	text(r.position + Vector2(138 if ITEMS.has(n.good) else 96, 39), "all goods" if n.good == "all" else ITEMS[n.good][0] if n.good != "" else "nothing yet", 24, INK, 0, r.size.x - 280, true)
+	text(r.position + Vector2(0, 39), "Change" if n.good != "" else "Pick", 24, HONEY, 2, r.size.x - 16, true)
 	button(r, "pick")
 	var w := (vs.x - 254 - 16) / 3.0
 	for i in 3:
 		var keep: float = [0.0, 0.5, 1.0][i]
 		var on: bool = n.keep == keep
 		var b := Rect2(24 + i * (w + 8), y + 308, w, 102)
-		box(b, GOLD if on else FACE)
-		text(b.position + Vector2(4, 44), ["Send all", "Keep half", "Only extra"][i], 24, BG if on else TEXT, 1, w - 8, true)
-		text(b.position + Vector2(4, 76), ["down to 0", "in storage", "when full"][i], 18, BG if on else DIM, 1, w - 8)
+		slip(b, GOLD if on else PAPER)
+		text(b.position + Vector2(4, 44), ["Send all", "Keep half", "Only extra"][i], 24, INK, 1, w - 8, true)
+		text(b.position + Vector2(4, 76), ["down to 0", "in storage", "when full"][i], 18, INK if on else SOFT, 1, w - 8)
 		button(b, "keep", keep)
 
 
 func _sell_button(y: float, n: Dictionary) -> void:
 	var sl := Rect2(vs.x - 214, y + 308, 190, 102)
-	box(sl, BAD if sure else FACE)
-	text(sl.position + Vector2(8, 44), "Sure?" if sure else "Sell", 28, BG if sure else TEXT, 1, sl.size.x - 16, true)
-	text(sl.position + Vector2(8, 78), "+" + fmt(lab.worth(n)), 21, BG if sure else DIM, 1, sl.size.x - 16)
+	slip(sl, WAX if sure else PAPER)
+	text(sl.position + Vector2(8, 44), "Sure?" if sure else "Sell", 28, PAPER if sure else INK, 1, sl.size.x - 16, true)
+	text(sl.position + Vector2(8, 78), "+" + fmt(lab.worth(n)), 21, PAPER if sure else SOFT, 1, sl.size.x - 16)
 	button(sl, "sell")
 
 
 ## Where other cards have a button, the Town Hall shows how far it is.
 func _hall_foot(r: Rect2, n: Dictionary) -> void:
-	box(r, FACE)
+	slip(r)
 	if lab.hall_takes().is_empty():
-		text(r.position + Vector2(10, 60), "The finest Town Hall there is", 26, GOLD, 1, r.size.x - 20, true)
+		text(r.position + Vector2(10, 60), "The finest Town Hall there is", 26, HONEY, 1, r.size.x - 20, true)
 		return
-	draw_rect(Rect2(r.position + Vector2(14, 14), Vector2(r.size.x - 28, 10)), BG)
-	draw_rect(Rect2(r.position + Vector2(14, 14), Vector2((r.size.x - 28) * foot_fill(n), 10)), GOLD)
+	draw_rect(Rect2(r.position + Vector2(14, 14), Vector2(r.size.x - 28, 10)), Color(INK, 0.2))
+	draw_rect(Rect2(r.position + Vector2(14, 14), Vector2((r.size.x - 28) * foot_fill(n), 10)), WAX)
 	var speed: float = lab.run.get(n.id, 0.0)
-	text(r.position + Vector2(14, 56), "Level %d in %s" % [lab.hall + 1, span((lab.hall_time() - lab.hall_work) / speed)] if speed > 0.001 else "Level %d, once your storage is ready" % (lab.hall + 1) if lab.hall_waits() else "Level %d, once it gets its goods" % (lab.hall + 1), 26, TEXT, 0, r.size.x - 28, true)
-	text(r.position + Vector2(14, 86), " ".join(hall_news(lab.hall + 1)) if lab.hall < Lab.HALL.size() else "The last level", 20, DIM, 0, r.size.x - 28)
+	text(r.position + Vector2(14, 56), "Level %d in %s" % [lab.hall + 1, span((lab.hall_time() - lab.hall_work) / speed)] if speed > 0.001 else "Level %d, once your storage is ready" % (lab.hall + 1) if lab.hall_waits() else "Level %d, once it gets its goods" % (lab.hall + 1), 26, INK, 0, r.size.x - 28, true)
+	text(r.position + Vector2(14, 86), " ".join(hall_news(lab.hall + 1)) if lab.hall < Lab.HALL.size() else "The last level", 20, SOFT, 0, r.size.x - 28)
 
 
 # ---------------- pages ----------------
@@ -1048,16 +1184,16 @@ func _hall_foot(r: Rect2, n: Dictionary) -> void:
 func _goods() -> void:
 	var y := top() + 50
 	var asks: bool = picking != null and lab.node_by_id(picking) != null
-	text(Vector2(24, y), "What should this Export send?" if asks else "Your storage", 30, TEXT, 0, -1, true)
-	text(Vector2(24, y + 36), "Tap one." if asks else "Room for %s of each. Upgrade an Import, or build another, for more." % fmt(lab.holds()), 22, DIM, 0, vs.x - 48)
+	text(Vector2(24, y), "What should this Export send?" if asks else "Your storage", 30, INK, 0, -1, true)
+	text(Vector2(24, y + 36), "Tap one." if asks else "Room for %s of each. Upgrade an Import, or build another, for more." % fmt(lab.holds()), 22, INK, 0, vs.x - 48)
 	y += 62
 	var ks := ITEMS.keys().filter(func(g): return lab.stock.get(g, 0.0) >= 1.0 or lab.into.get(g, 0.0) > 0.0 or lab.off.get(g, 0.0) > 0.0 or (asks and lab.nodes.any(func(n): return CARDS[n.kind].out == g)))
 	if asks:
 		ks.push_front("all")
 	if ks.is_empty():
-		text(Vector2(24, y + 40), "Nothing yet. Link cards to an Import.", 24, TEXT, 0, vs.x - 48)
+		text(Vector2(24, y + 40), "Nothing yet. Link cards to an Import.", 24, INK, 0, vs.x - 48)
 		return
-	var h := minf(84.0, (nav_y() - y - 10) / ceilf(ks.size() / 2.0))
+	var h := minf(88.0, (nav_y() - y - 10) / ceilf(ks.size() / 2.0))
 	var w := (vs.x - 50) * 0.5
 	var most: float = maxf(1.0, lab.holds())
 	for i in ks.size():
@@ -1067,32 +1203,33 @@ func _goods() -> void:
 		if asks:
 			button(r, "good", g)
 		if g == "all":
-			draw_rect(r, SHEET)
-			text(at + Vector2(16, h * 0.4), "All goods", 20, TEXT, 0, w - 32, true)
-			text(at + Vector2(16, h * 0.76), "to a Market or the Town Hall", 18, DIM, 0, w - 32)
+			slip(r)
+			text(at + Vector2(16, h * 0.4), "All goods", 20, INK, 0, w - 32, true)
+			text(at + Vector2(16, h * 0.76), "to a Market or the Town Hall", 18, SOFT, 0, w - 32)
 			continue
 		var have: float = lab.stock.get(g, 0.0)
 		var gain: float = (lab.into.get(g, 0.0) - lab.off.get(g, 0.0)) * 60.0
-		var col := Color(ITEMS[g][2])
-		draw_rect(r, SHEET)
-		draw_rect(Rect2(at, Vector2(w * clampf(have / most, 0.0, 1.0), h - 6)), Color(col, 0.22))
-		var big := minf(40.0, h - 14)
-		icon(source[g], at + Vector2(10, (h - 6 - big) * 0.5), big, col)
+		var col := dye(g)
+		slip(r, PAPER, 7)
+		draw_rect(Rect2(at + Vector2(8, h - 17), Vector2(w - 16, 4)), Color(INK, 0.15))
+		draw_rect(Rect2(at + Vector2(8, h - 17), Vector2((w - 16) * clampf(have / most, 0.0, 1.0), 4)), col)
+		var big := minf(40.0, h - 22)
+		icon(source[g], at + Vector2(10, (h - 16 - big) * 0.5), big, col)
 		var left := at.x + big + 22
 		var wide := w - big - 32
 		if h >= 56:
-			text(Vector2(left, at.y + h * 0.4), ITEMS[g][0], 20, TEXT, 0, wide * 0.6)
-			text(Vector2(left, at.y + h * 0.4), fmt(floorf(have)), 22, TEXT, 2, wide, true)
-			text(Vector2(left, at.y + h * 0.76), "full" if lab.is_full(g) and gain >= 0.0 else "%s%s/min" % ["+" if gain >= 0.0 else "-", fmt(absf(gain))], 18, FULL if lab.is_full(g) else BAD if gain < 0.0 else DIM, 2, wide)
+			text(Vector2(left, at.y + h * 0.4), ITEMS[g][0], 20, INK, 0, wide * 0.6)
+			text(Vector2(left, at.y + h * 0.4), fmt(floorf(have)), 22, INK, 2, wide, true)
+			text(Vector2(left, at.y + h * 0.7), "full" if lab.is_full(g) and gain >= 0.0 else "%s%s/min" % ["+" if gain >= 0.0 else "-", fmt(absf(gain))], 18, SEA if lab.is_full(g) else WAX if gain < 0.0 else SOFT, 2, wide)
 		else:
-			text(Vector2(left, at.y + h * 0.58), ITEMS[g][0], 17, TEXT, 0, wide * 0.5)
-			text(Vector2(left, at.y + h * 0.58), "%s  %s" % [fmt(floorf(have)), "full" if lab.is_full(g) and gain >= 0.0 else ("+" if gain >= 0.0 else "-") + fmt(absf(gain))], 17, FULL if lab.is_full(g) else TEXT, 2, wide)
+			text(Vector2(left, at.y + h * 0.5), ITEMS[g][0], 17, INK, 0, wide * 0.5)
+			text(Vector2(left, at.y + h * 0.5), "%s  %s" % [fmt(floorf(have)), "full" if lab.is_full(g) and gain >= 0.0 else ("+" if gain >= 0.0 else "-") + fmt(absf(gain))], 17, SEA if lab.is_full(g) else INK, 2, wide)
 
 
 func _relics() -> void:
 	var y := top() + 50
-	text(Vector2(24, y), "Found %d of %d" % [lab.relics.size(), Lab.RELICS.size()], 30, TEXT, 0, -1, true)
-	text(Vector2(24, y + 36), "Working cards turn one up now and then. They help by themselves.", 22, DIM, 0, vs.x - 48)
+	text(Vector2(24, y), "Found %d of %d" % [lab.relics.size(), Lab.RELICS.size()], 30, INK, 0, -1, true)
+	text(Vector2(24, y + 36), "Working cards turn one up now and then. They help by themselves.", 22, INK, 0, vs.x - 48)
 	y += 62
 	var h := minf(84.0, (nav_y() - y - 10) / ceilf(Lab.RELICS.size() / 2.0))
 	var w := (vs.x - 50) * 0.5
@@ -1102,10 +1239,13 @@ func _relics() -> void:
 		var r: Array = Lab.RELICS[ks[i]]
 		var at := Vector2(20 + (i % 2) * (w + 10), y + floori(i / 2.0) * h)
 		var has: bool = lab.relics.has(ks[i])
-		draw_rect(Rect2(at, Vector2(w, h - 8)), FACE if has else SHEET)
-		draw_rect(Rect2(at, Vector2(5, h - 8)), Color(Color(Data.TIER_COL[r[1]]), 1.0 if has else 0.35))
-		text(at + Vector2(18, h * 0.4), r[0] if has else Data.TIER_NAME[r[1]], 21, TEXT if has else Color(DIM, 0.6), 0, w - 28)
-		text(at + Vector2(18, h * 0.74), Lab.relic_text(ks[i]) if has else "Not found yet", 18, DIM if has else Color(DIM, 0.45), 0, w - 28)
+		if has:
+			slip(Rect2(at, Vector2(w, h - 8)), PAPER, 7)
+		else:
+			box(Rect2(at, Vector2(w, h - 8)), Color(INK, 0.16), Color.TRANSPARENT, 0, 7)
+		draw_rect(Rect2(at + Vector2(8, 9), Vector2(4, h - 28)), Color(Color(Data.TIER_COL[r[1]]).darkened(0.25 if has else 0.0), 1.0 if has else 0.35))
+		text(at + Vector2(18, h * 0.4), r[0] if has else Data.TIER_NAME[r[1]], 21, INK if has else Color(INK, 0.6), 0, w - 28)
+		text(at + Vector2(18, h * 0.74), Lab.relic_text(ks[i]) if has else "Not found yet", 18, SOFT if has else Color(INK, 0.45), 0, w - 28)
 
 
 func _menu() -> void:
@@ -1116,16 +1256,20 @@ func _menu() -> void:
 			["60x speed: %s" % ("on" if fast > 1 else "off"), "Only while trying things out", "fast"]]
 	elif OS.has_feature("trial"):
 		rows += [["See a bigger board", "A few days in. Yours is kept safe", "big"], ["Try 60x speed", "On a copy of your board", "fast"]]
+	rows.append(["Relics", "Found %d of %d. They help by themselves" % [lab.relics.size(), Lab.RELICS.size()], "relics"])
 	if not testing:
 		rows.append(["Erase progress", "Start again from nothing", "erase"])
 	for r in rows:
 		var b := Rect2(20, y, vs.x - 40, 112)
-		box(b, FACE)
-		text(Vector2(48, y + 50), r[0], 29, BAD if r[2] == "erase" else TEXT, 0, vs.x - 96, true)
-		text(Vector2(48, y + 84), r[1], 22, DIM, 0, vs.x - 96)
-		button(b, r[2])
+		slip(b)
+		text(Vector2(48, y + 50), r[0], 29, WAX if r[2] == "erase" else INK, 0, vs.x - 96, true)
+		text(Vector2(48, y + 84), r[1], 22, SOFT, 0, vs.x - 96)
+		if r[2] == "relics":
+			button(b, "tab", "relics")
+		else:
+			button(b, r[2])
 		y += 128
-	text(Vector2(0, nav_y() - 30), "Idle Lab %s" % ProjectSettings.get_setting("application/config/version", ""), 20, DIM, 1, vs.x)
+	text(Vector2(0, nav_y() - 30), "Idle Lab %s" % ProjectSettings.get_setting("application/config/version", ""), 20, INK, 1, vs.x)
 
 
 func _toast() -> void:
@@ -1134,36 +1278,78 @@ func _toast() -> void:
 	var rows := fold(toast, 25, vs.x - 100)
 	var h := 30.0 + rows.size() * 34.0
 	var y := (low() if page == "" else nav_y()) - h - 90.0
-	draw_rect(Rect2(24, y, vs.x - 48, h), FACE)
-	draw_rect(Rect2(24, y, 5, h), toast_col)
+	var r := Rect2(24, y, vs.x - 48, h)
+	swell(Vector2(r.get_center().x, r.end.y), pop(toast_age / 0.3) * clampf(toast_t / 0.12, 0.0, 1.0))
+	slip(r)
+	draw_rect(Rect2(36, y + 14, 4, h - 30), WAX if toast_col == BAD else HONEY if toast_col == GOLD else SOFT)
 	for i in rows.size():
-		text(Vector2(50, y + 41 + i * 34), rows[i], 25, toast_col)
+		text(Vector2(56, y + 40 + i * 34), rows[i], 25, WAX if toast_col == BAD else HONEY if toast_col == GOLD else INK)
+	swell(Vector2.ZERO, 1.0)
 
 
 func _notice() -> void:
 	hits.clear()
-	draw_rect(Rect2(0, 0, vs.x, vs.y), Color(0, 0, 0, 0.6))
-	var rows := []
-	var h := 220.0
+	draw_rect(Rect2(0, 0, vs.x, vs.y), Color(0, 0, 0, 0.6 * clampf(notice_age / 0.2, 0.0, 1.0)))
+	var grew: bool = notice[0].begins_with("Town Hall level")
+	var rows := []      # words, or a Dictionary with cards
+	var h := 226.0 + (34.0 if grew else 0.0)
 	for i in range(1, notice.size()):
+		if notice[i] is Dictionary:
+			var many: int = notice[i].cards.size()
+			var each := 0.95 if many < 5 else 0.8
+			var tall := ceilf(many / (4.0 if many < 5 else 5.0)) * (CARD.y * each + 14.0) + 18.0
+			rows.append({"cards": notice[i].cards, "size": each, "tall": tall})
+			h += tall + 40.0
+			continue
 		var part := fold(notice[i], 26, vs.x - 160)
 		rows.append_array(part + [""])
 		h += part.size() * 34.0 + 14.0
 	var r := Rect2(40, (vs.y - h) * 0.5, vs.x - 80, h)
-	draw_rect(r, SHEET)
-	draw_rect(Rect2(r.position, Vector2(r.size.x, 5)), GOLD)
-	text(r.position + Vector2(40, 64), notice[0], 34, TEXT, 0, r.size.x - 80, true)
-	var y := r.position.y + 118
+	var s := pop(notice_age / 0.35)
+	swell(r.get_center(), s)
+	slip(r, PAPER, 14)
+	box(r.grow_individual(-7, -7, -7, -11), Color.TRANSPARENT, Color(HONEY, 0.55), 2, 9)
+	var y := r.position.y
+	if grew:   # a wax seal on the top edge
+		var c := Vector2(r.get_center().x, y + 6)
+		draw_circle(c + Vector2(0, 4), 46, Color(0, 0, 0, 0.25))
+		draw_circle(c, 46, WAX)
+		draw_arc(c, 38, 0, TAU, 40, WAX.darkened(0.3), 3.0, true)
+		icon("guildhall", c - Vector2(25, 26), 50, Color("#f3dcae"))
+		y += 34
+	text(Vector2(r.position.x + 40, y + 66), notice[0], 34, INK, 1 if grew else 0, r.size.x - 80, true)
+	y += 118
+	var nth := 0
 	for t in rows:
-		text(Vector2(80, y), t, 26, GOLD if t.begins_with("+") else TEXT, 0, r.size.x - 80)
+		if t is Dictionary:
+			box(Rect2(r.position.x + 22, y - 24, r.size.x - 44, t.tall), LAND)
+			var line := 4 if t.cards.size() < 5 else 5
+			var step: Vector2 = CARD * t.size + Vector2(12, 14)
+			for i in t.cards.size():
+				var here: int = mini(line, t.cards.size() - i / line * line)
+				var c := Vector2(r.get_center().x + (i % line - (here - 1) * 0.5) * step.x, y - 8 + (i / line + 0.5) * step.y)
+				var up := (notice_age - 0.3 - nth * 0.12) / 0.3   # one after another
+				nth += 1
+				if up <= 0.0:
+					continue
+				var big: float = pop(up) * t.size
+				draw_set_transform(c * s + r.get_center() * (1.0 - s), (1.0 - clampf(up, 0.0, 1.0)) * 0.25, Vector2(big, big))
+				card(-CARD * 0.5, t.cards[i], fmt(lab.cost(t.cards[i])), TEXT)
+				if up < 1.4:
+					ring(Rect2(-CARD * 0.5, CARD).grow(up * 5.0))
+			swell(r.get_center(), s)
+			y += t.tall + 40.0
+			continue
+		text(Vector2(80, y), t, 26, HONEY if t.begins_with("+") else INK, 0, r.size.x - 80)
 		y += 34 if t != "" else 14
-	var b := Rect2(r.position.x + 40, r.end.y - 98, r.size.x - 80, 66)
+	var b := Rect2(r.position.x + 40, r.end.y - 102, r.size.x - 80, 66)
 	if asking != "":
 		b.size.x = (b.size.x - 20) * 0.5
 		var yes := Rect2(b.end.x + 20, b.position.y, b.size.x, b.size.y)
-		box(yes, BAD)
-		text(Vector2(yes.position.x, yes.position.y + 43), "Erase", 27, BG, 1, yes.size.x, true)
+		slip(yes, WAX)
+		text(Vector2(yes.position.x, yes.position.y + 42), "Erase", 27, PAPER, 1, yes.size.x, true)
 		button(yes, asking + "_yes")
-	box(b, GOLD)
-	text(Vector2(b.position.x, b.position.y + 43), "OK" if asking == "" else "Keep playing", 27, BG, 1, b.size.x, true)
+	slip(b, GOLD)
+	text(Vector2(b.position.x, b.position.y + 42), "OK" if asking == "" else "Keep playing", 27, INK, 1, b.size.x, true)
+	swell(Vector2.ZERO, 1.0)
 	button(b, "ok")
