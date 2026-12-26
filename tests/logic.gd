@@ -124,6 +124,7 @@ func _init() -> void:
 		for x in Lab.CARDS:
 			if Lab.CARDS[x].hall <= lv:
 				made_.append(Lab.CARDS[x].out)
+				made_.append_array(Lab.BAGS.get(Lab.CARDS[x].out, {}).get("parts", {}).keys())
 		for g in Lab.HALL[lv - 1][1]:
 			if not g in made_:
 				check(false, "hall %d wants %s, which nothing makes yet" % [lv, g])

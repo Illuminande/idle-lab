@@ -81,7 +81,7 @@ func next_in(lab) -> float:
 		if lab.building(x) != null or not nc.is_empty():
 			least = minf(least, maxf(lab.building(x).left if lab.building(x) != null else 0.0, lab.wait_for(nc, 0.0 if lab.can_grow(x) else lab.cost(x.kind))))
 	for k in Lab.CARDS:
-		if k != "export" and lab.open(k) and one(lab, k) == null:
+		if not k in ["export", "sorter"] and lab.open(k) and one(lab, k) == null:
 			least = minf(least, lab.wait_for(lab.goods_for(k), lab.cost(k)))
 	return least
 
@@ -93,10 +93,19 @@ func when(t: float) -> String:
 func wire(lab) -> void:
 	lab.links.clear()
 	for n in lab.nodes:
-		if n.kind in ["hall"] or Lab.is_sink(n.kind):
+		if n.kind in ["hall"] or Lab.is_sink(n.kind) or Lab.is_sorter(n.kind):
+			continue
+		if Lab.BAGS.has(Lab.CARDS[n.kind].out):   # each kind of bag has a Sorter of its own
+			for m in lab.nodes:
+				if Lab.is_sorter(m.kind) and m.get("for", "") == n.kind:
+					lab.link(n, m)
 			continue
 		for m in lab.nodes:
 			if Lab.is_sink(m.kind) or lab.takes(m).has(Lab.CARDS[n.kind].out):   # each Forge stays on its ore
+				lab.link(n, m)
+	for n in lab.nodes:
+		for m in lab.nodes if Lab.is_sorter(n.kind) and n.get("bag", "") != "" else []:
+			if not Lab.is_shop(m.kind):
 				lab.link(n, m)
 	lab.dirty = true
 
@@ -143,7 +152,11 @@ func root(lab, n):
 
 func play(lab) -> void:
 	for k in Lab.CARDS:
-		if k != "export" and lab.open(k) and one(lab, k) == null and lab.buy(k, Vector2(0, 270 * Lab.CARDS.keys().find(k))) != null:
+		if not k in ["export", "sorter"] and lab.open(k) and one(lab, k) == null and lab.buy(k, Vector2(0, 270 * Lab.CARDS.keys().find(k))) != null:
+			if Lab.BAGS.has(Lab.CARDS[k].out):
+				var so = lab.buy("sorter", Vector2(3000, 270 * Lab.CARDS.keys().find(k)))
+				if so != null:
+					so["for"] = k
 			wire(lab)
 			taps += 3
 	for i in 60:

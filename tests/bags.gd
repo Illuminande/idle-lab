@@ -30,7 +30,7 @@ func _init() -> void:
 	var store := put(g, "store", 10)
 	var pond := put(g, "pond")
 	check(g.cant_link(so, store) != "" and g.cant_link(pond, so).contains("mixed bag"), "a Sorter wants a bag first")
-	check(g.state(so).contains("Link a Fishing Net") and g.flags[so.id][1] == "no bags", "and says so")
+	check(g.state(so).contains("Link a card that brings") and g.flags[so.id][1] == "no bags", "and says so")
 	check(g.link(net, so) != null and so.bag == "catch", "the bag sets what it splits")
 	var smoke := put(g, "smokehouse", 6)
 	var coal := put(g, "kiln", 9)
@@ -119,6 +119,65 @@ func _init() -> void:
 	g.solve()
 	check(not g.links.any(func(l): return so.id in [l.a, l.b]), "a sold Sorter takes its links along")
 	g.tidy()
+	# every good that comes out of a bag has two uses, and everything can be made in time
+	var used := {}
+	var made := {}
+	for k in Lab.CARDS:
+		var c: Dictionary = Lab.CARDS[k]
+		for i in c["in"].keys() + c.mats:
+			used.get_or_add(i, {})[k] = true
+		if c.out != "":
+			made[c.out] = mini(made.get(c.out, 99), c.hall)
+			for p in Lab.BAGS.get(c.out, {}).get("parts", {}):
+				made[p] = mini(made.get(p, 99), c.hall)
+	var rank := Lab.ITEMS.keys()
+	for bag in Lab.BAGS:
+		for p in Lab.BAGS[bag].parts:
+			check(Lab.ORES.has(p) or used.get(p, {}).size() >= 2, "%s has two uses: %s" % [p, used.get(p, {}).keys()])
+			for k in used.get(p, {}):
+				if Lab.CARDS[k]["in"].has(p):
+					check(Lab.CARDS[k].out == "" or rank.find(bag) < rank.find(Lab.CARDS[k].out), "%s is sorted before %s" % [p, k])
+	for k in Lab.CARDS:
+		var c: Dictionary = Lab.CARDS[k]
+		for i in c["in"].keys() + c.mats:
+			if not (made.get(i, 99) <= c.hall):
+				check(false, "%s needs %s before it can be made" % [k, i])
+		if c.out != "" and not c["in"].is_empty():
+			var costs := 0.0
+			for i in c["in"]:
+				costs += c["in"][i] * Lab.ITEMS[i][1]
+				if rank.find(i) > rank.find(c.out):
+					check(false, "%s comes after %s" % [i, c.out])
+			var gives: float = Lab.ITEMS[c.out][1]
+			if Lab.BAGS.has(c.out):
+				gives = Lab.BAGS[c.out].parts.keys().reduce(func(s, p): return s + Lab.BAGS[c.out].parts[p] * Lab.ITEMS[p][1], 0.0)
+			check(gives >= costs * 1.3, "%s is worth making: %d from %d" % [k, gives, costs])
+	# the Trade Ship
+	var s := Lab.new()
+	s.hall = 13
+	var ship := put(s, "trade_ship")
+	var sort := put(s, "sorter")
+	var bank := put(s, "store", 20)
+	s.link(ship, sort)
+	s.link(sort, bank)
+	s.credits = 1.0e6
+	s.solve()
+	check(near(s.rate, -s.full[ship.id] * 2600.0), "cargo costs coins: %.0f a second" % s.rate)
+	s.advance(3600.0)
+	check(s.credits == 0.0 and s.broke, "with none left it waits, never below zero")
+	s.solve()
+	check(s.run[ship.id] == 0.0 and s.rate == 0.0 and s.state(ship).contains("coins") and s.flags[ship.id][1] == "no coins", "and says why: %s" % s.state(ship))
+	var tap := put(s, "dress")
+	s.link(sort, tap)
+	s.solve()
+	check(s.flags[sort.id][0] == "in" and s.state(tap) != "", "a Sorter behind a waiting ship is short: %s" % [s.flags[sort.id]])
+	var paid: float = s.stock.silk * 0.0 + (s.stock.silk + s.stock.tea + s.stock.spice) * 2600.0
+	check(absf(paid - 1.0e6) < 2.0e4, "it brought what was paid for: %.0f" % paid)
+	s.credits = s.ship_wants() + 1.0
+	s.advance(5.0)
+	s.solve()
+	check(not s.broke and s.run[ship.id] > 0.0, "it sails again")
+	s.advance(86400.0 * 20)
 	var t := Trial.bags()
 	check(t.wasted(t.nodes[7]).has("crab") and t.nodes.all(func(n): return t.state(n) != ""), "the sample starts with something to solve")
 	for n in t.nodes:

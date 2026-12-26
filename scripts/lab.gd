@@ -10,6 +10,7 @@ const ITEMS := Data.ITEMS
 const SKILLS := Data.SKILLS
 const RELICS := Data.RELICS
 const BAGS := Data.BAGS
+const SHIP_READY := 600.0  # seconds of cargo to have coins for, before a ship without any sails again
 const RARE := 0.08          # what the rare finds are worth, next to all else in the bags
 
 const MAX_SIZE := 200
@@ -97,6 +98,7 @@ var _gate := PackedByteArray()   # for each of those wires, how freely the pile 
 var _floors := {}        # good -> how low its Exports let the pile go
 var flags := {}          # card id -> ["in" or "out", a few words, the good, gets, needs], when something holds it back
 var shorts := {}         # card id -> every good it can't get more of
+var broke := false       # no coins for the Trade Ship. It waits until there are enough for a while
 var waste := {}          # Sorter (the first of its row) -> good -> how many a second nobody takes
 var carry := {}          # wire id -> goods a second
 var rate := 0.0          # coins a second
@@ -624,11 +626,45 @@ func _match_sorters() -> void:
 						n.bag = m.bag
 
 
+## The coins that send a waiting Trade Ship off again.
+func ship_wants() -> float:
+	var sum := 0.0
+	for n in nodes:
+		if CARDS[n.kind].has("coin"):
+			sum += CARDS[n.kind].rate * pow(GROW, n.tier - 1) * speed(n.kind) * CARDS[n.kind].coin * SHIP_READY
+	return sum
+
+
+static func _round(v: float) -> String:
+	var marks := ["", "K", "M", "B", "T", "Qa", "Qi"]
+	var i := 0
+	while v >= 1000.0 and i < marks.size() - 1:
+		v /= 1000.0
+		i += 1
+	return "%d%s" % [ceili(v), marks[i]] if v >= 10.0 else "%.1f%s" % [v, marks[i]]
+
+
+func _check_ship() -> void:
+	var was := broke
+	if broke:
+		broke = credits < ship_wants()
+	elif credits <= 0.0 and rate < 0.0:
+		broke = true
+	if broke != was:
+		dirty = true
+
+
 func _look_in_bags(dt: float) -> void:
 	for n in nodes:
 		if not is_sorter(n.kind) or n.bag == "" or run.get(n.id, 0.0) <= 0.0:
 			continue
 		var b: Dictionary = BAGS[n.bag]
+		if not b.has("rare"):
+			continue
+		if b.rare == "relic":
+			if rng.randf() < 1.0 - exp(-dt / b.every) and relics.size() < RELICS.size():
+				_any_relic()
+			continue
 		var worth_ := 0.0   # coins a second of rare finds
 		for g in b.parts:
 			worth_ += run[n.id] * b.parts[g] * ITEMS[g][1] * RARE
@@ -765,7 +801,7 @@ func cant_link(a: Dictionary, b: Dictionary, loading := false) -> String:
 	var out := out_of(a)
 	if is_sorter(a.kind):
 		if a.bag == "":
-			return "Link a Fishing Net or a Deep Mine to the Sorter first."
+			return "Link a card that brings mixed bags to the Sorter first."
 		if not parts_for(a, b).is_empty():
 			return ""
 		if is_forge(b.kind) and ore_of(b) != "" and bag_parts(a).keys().any(func(g): return ORES.has(g)):
@@ -773,7 +809,7 @@ func cant_link(a: Dictionary, b: Dictionary, loading := false) -> String:
 		return "%s doesn't use anything from the %s." % [CARDS[b.kind].name, ITEMS[a.bag][0]]
 	if is_sorter(b.kind) and out != "":
 		if not BAGS.has(out):
-			return "Only a mixed bag needs sorting. Nets and Deep Mines make those."
+			return "Only a mixed bag needs sorting."
 		return "This Sorter is busy with %s. Build another one for this." % ITEMS[b.bag][0] if not b.bag in ["", out] and links.any(func(l): return strapped(l.b, b.id)) else ""
 	if is_export(a.kind) and out == "":
 		if is_store(b.kind):
@@ -874,6 +910,8 @@ func speed(kind: String) -> float:
 func capacity(n: Dictionary) -> float:
 	if is_hall(n.kind):
 		return 1.0 if hall <= HALL.size() else 0.0
+	if broke and CARDS[n.kind].has("coin"):
+		return 0.0
 	return CARDS[n.kind].rate * pow(GROW, n.tier - 1) * speed(n.kind)
 
 
@@ -1106,6 +1144,7 @@ func solve() -> void:
 		if n.kind == "pile":
 			off[n.good] = sent
 			continue
+		rate -= sent * CARDS[n.kind].get("coin", 0.0)
 		if n.kind == "hall":
 			sent = cap[i]
 			for g in ins[i].size():
@@ -1267,7 +1306,7 @@ func _find_limits(order: Array, ins: Array, outs: Array, at: Dictionary, flow: P
 					t.append(want[g])
 		tight.append(t)
 		shorts[n.id] = t
-		can.append(t.is_empty() and busy(n) < FLAT_OUT)
+		can.append(t.is_empty() and busy(n) < FLAT_OUT and full.get(n.id, 0.0) > 0.0)
 	var wants := []     # card -> something after it would take more
 	wants.resize(order.size())
 	for i in range(order.size() - 1, -1, -1):
@@ -1296,6 +1335,8 @@ func _find_limits(order: Array, ins: Array, outs: Array, at: Dictionary, flow: P
 				wants[i] = wants[i] or not is_full(_wl[w].g) or _selling(_wl[w].g)
 			elif wants[b] and (is_shop(to.kind) or (busy(to) < FLAT_OUT and _wl[w].g in tight[b])):
 				wants[i] = true
+		if broke and CARDS[n.kind].has("coin"):
+			flags[n.id] = ["in", "no coins", ""]
 		if is_sorter(n.kind) and n.bag == "":
 			flags[n.id] = ["in", "no bags", ""]
 		var want: Array = takes(n).keys()
@@ -1410,9 +1451,11 @@ func state(n: Dictionary) -> String:
 			"saving up": return "The Town Hall starts once storage has all it needs for this level."
 			"keeping it": return "It only sends what doesn't fit in storage, and there is still room." if n.keep == 1.0 else "It leaves storage half full, and there isn't more than that."
 		return "None left in storage."
+	if broke and CARDS[n.kind].has("coin"):
+		return "Waiting in the harbour. It sails again once you have %s coins." % _round(ship_wants())
 	if is_sorter(n.kind):
 		if n.bag == "":
-			return "Link a Fishing Net or a Deep Mine to it."
+			return "Link a card that brings mixed bags to it, like a Fishing Net."
 		if not links.any(func(l): return strapped(l.a, n.id)):
 			return "Link it to cards that use what is in the bags. An Import or a Market takes all that is left."
 		var lost := wasted(n)
@@ -1463,7 +1506,7 @@ func step(dt: float) -> void:
 	if dirty:
 		solve()
 	played += dt
-	credits += rate * dt
+	credits = maxf(0.0, credits + rate * dt)
 	for n in nodes:
 		n.made += run.get(n.id, 0.0) * dt
 		if n.left > 0.0:
@@ -1496,6 +1539,7 @@ func step(dt: float) -> void:
 		if (stock[g] >= most - 0.001) != (was >= most - 0.001) or (stock[g] <= 0.001) != (was <= 0.001):
 			dirty = true   # full or empty now: goods run differently
 	_check_hall()
+	_check_ship()
 	_look_in_bags(dt)
 	_look_for_relic(dt)
 
@@ -1505,8 +1549,13 @@ func _look_for_relic(dt: float) -> void:
 	if left.is_empty() or not run.values().any(func(v): return v > 0.0):
 		return
 	var each: float = float(left.size()) / RELICS.size() / (FIND_DAYS * 86400.0) * (1.0 + fx("find"))
-	if rng.randf() >= 1.0 - exp(-each * dt):
-		return
+	if rng.randf() < 1.0 - exp(-each * dt):
+		_any_relic()
+
+
+## One that isn't found yet, more likely a common one.
+func _any_relic() -> void:
+	var left := RELICS.keys().filter(func(r): return not relics.has(r))
 	var sum := 0.0
 	for r in left:
 		sum += pow(0.4, RELICS[r][1])
@@ -1542,6 +1591,10 @@ func next_change() -> float:
 		solve()
 	var t := INF
 	var most := holds()
+	if rate < 0.0:
+		t = credits / -rate if credits > 0.0 else 0.5
+	elif broke and rate > 0.0:
+		t = maxf(0.5, (ship_wants() - credits) / rate)
 	for g in ITEMS:
 		var gain: float = into.get(g, 0.0) - off.get(g, 0.0)
 		var have: float = stock.get(g, 0.0)
@@ -1634,7 +1687,7 @@ func tidy() -> void:
 
 func to_dict() -> Dictionary:
 	var ns := nodes.map(func(n): return {"id": n.id, "kind": n.kind, "x": n.pos.x, "y": n.pos.y, "tier": n.tier, "made": n.made, "left": n.left, "to": n.get("to", 0), "paid": n.paid, "goods": n.goods, "good": n.get("good", ""), "keep": n.get("keep", 0.0), "bag": n.get("bag", "")})
-	return {"v": 12, "nodes": ns, "links": links.duplicate(true), "stock": stock.duplicate(), "hall": hall, "hall_work": hall_work, "hall_on": hall_on, "relics": relics.keys(),
+	return {"v": 13, "nodes": ns, "links": links.duplicate(true), "stock": stock.duplicate(), "hall": hall, "hall_work": hall_work, "hall_on": hall_on, "broke": broke, "relics": relics.keys(),
 		"credits": credits, "played": played, "guide": guide, "next_id": _next}
 
 
@@ -1649,6 +1702,7 @@ func from_dict(d: Dictionary) -> void:
 	hall = int(d.get("hall", 1))
 	hall_work = float(d.get("hall_work", 0.0))
 	hall_on = bool(d.get("hall_on", false))
+	broke = bool(d.get("broke", false))
 	for g in d.get("stock", {}):
 		if ITEMS.has(g):
 			stock[g] = float(d.stock[g])

@@ -60,6 +60,7 @@ func _ready() -> void:
 			source[CARDS[k].out] = "bar" if Lab.is_forge(k) else CARDS[k].icon
 	for g in Lab.BAGS:
 		source[g] = "sack"
+	source.merge(Lab.Data.PICS)
 	ground = Ground.new(self, smooth)
 	add_child(ground)
 	get_tree().quit_on_go_back = false
@@ -108,6 +109,10 @@ func save_game() -> void:
 		say("The game couldn't be saved. Is the phone full?", BAD, 5.0)
 
 
+const NEW_IN_13 := ["net", "deep_mine", "sorter", "crab_bake", "river_pan", "glassworks", "barnyard", "cloak", "wild_forest", "hourglass", "cake", "lantern",
+	"trade_ship", "milk_tea", "tapestry", "dress", "stew", "tea_party", "crater", "star_lamp"]
+
+
 ## A sample keeps its own board, apart from any older sample's.
 static func save_name() -> String:
 	return "bags.json" if OS.has_feature("trial") else "lab.json"
@@ -134,6 +139,13 @@ func load_game() -> void:
 		elif int(d.lab.v) < 11:
 			notice = ([] if notice.is_empty() else notice + ["* * *"]) + ["What's new", "The Storehouse is split in two. Goods go into storage through an Import, and come out through an Export.",
 				"Yours are now Imports. Links that came out of them start at new Exports, so your board keeps working.", "Tap an Export to pick what it sends and how much to keep."]
+		if int(d.lab.get("v", 1)) < 13 and lab.hall >= 4:
+			notice = ([] if notice.is_empty() else notice + ["* * *"]) + ["Mixed bags", "Some new cards bring up a few goods at once. A Sorter splits them.",
+				"Drag from a Sorter to any card that uses something in the bag. It works out which goods to send.",
+				"Red numbers on a Sorter are goods that go to waste. Find a use for them."]
+			for k in NEW_IN_13:
+				if lab.open(k):
+					fresh[k] = true
 		if int(d.lab.get("v", 1)) < 12:
 			notice = ([] if notice.is_empty() else notice + ["* * *"]) + ["Rows", "Cards have a size limit now. It goes up as the Town Hall grows.",
 				"Strap a copy to a card and the whole row can get 2 sizes bigger. 4 together have no limit.",
@@ -631,6 +643,13 @@ func card_rows(kind: String, flag: Array, n: Dictionary, open_forge: bool) -> Ar
 			rows.append([g, "", "%s/%s" % [fmt(roundf((all - lost[g]) * 60)), fmt(roundf(all * 60))] if lost.has(g) else "+%s" % fmt(roundf(all * 60)), BAD if lost.has(g) else TEXT])
 		if rows.is_empty():
 			rows.append(["", "splits mixed bags", "", DIM])
+	elif Lab.BAGS.has(c.out) and (c.has("coin") or not c["in"].is_empty()):
+		for g in c["in"]:   # what it takes, and then all it gives in one row
+			var short: bool = not n.is_empty() and (not lab.has_input(n, g) or (not flag.is_empty() and flag[0] == "in"))
+			rows.append([g, "%d" % c["in"][g], ITEMS[g][0] if n.is_empty() else "%s/%s" % [fmt(roundf(lab.gets(n, g) * 60)), fmt(roundf(lab.needs(n, g) * 60))], BAD if short else TEXT])
+		if c.has("coin"):
+			rows.append(["", "%s coins each" % fmt(c.coin), "", TEXT])
+		rows.append(["", "@" + c.out, "", TEXT])
 	elif Lab.BAGS.has(c.out):
 		for g in Lab.BAGS[c.out].parts:
 			rows.append([g, "", "%d%%" % roundi(Lab.BAGS[c.out].parts[g] * 100), TEXT])
@@ -713,6 +732,10 @@ func card(at: Vector2, kind: String, line: String, line_col: Color, dim := false
 				text(Vector2(at.x + 11, y + 16), r[1], 15, Color(INK, fade), 0, 14, true)
 			icon(source[r[0]], Vector2(at.x + (24 if number else 11), y + 2), 18, Color(dye(r[0]), fade))
 			text(Vector2(at.x + 44, y + 16), r[2], 15, say_col, 2, CARD.x - 55, r[3] == BAD)
+		elif r[1].begins_with("@"):   # a picture for each good in the bag
+			var parts: Array = Lab.BAGS[r[1].substr(1)].parts.keys()
+			for i in parts.size():
+				icon(source[parts[i]], Vector2(at.x + CARD.x * 0.5 + (i - parts.size() * 0.5) * 30.0 + 6, y + 2), 18, Color(dye(parts[i]), fade))
 		else:
 			text(Vector2(at.x + 9, y + 16), r[1], 14, say_col, 1, CARD.x - 18)
 		y += 20
@@ -915,7 +938,7 @@ func _node(n: Dictionary) -> void:
 	var takes: bool = aim and lab.cant_link(held, n) == ""
 	var r: float = lab.run.get(n.id, 0.0)
 	var flag: Array = lab.flags.get(n.id, [])
-	if Lab.is_sorter(n.kind) and flag.size() > 4:   # room for more bags is no problem
+	if Lab.is_sorter(n.kind) and (flag.size() > 4 or not lab.wasted(n).is_empty()):   # room for more bags is no problem, and what it loses is in red already
 		flag = []
 	card(n.pos, n.kind, foot_line(n), TEXT if r > 0.0 or Lab.is_store(n.kind) else DIM, aim and not takes, foot_fill(n), flag, n)
 	if glow.has(n.id):
@@ -1037,7 +1060,8 @@ static func recipe(kind: String) -> String:
 		return "Splits a mixed bag. Link it to each card that uses something from it. Now and then it finds something rare."
 	if Lab.BAGS.has(c.out):
 		var parts: Dictionary = Lab.BAGS[c.out].parts
-		return "Bags of %s. Link it to a Sorter." % ", ".join(parts.keys().map(func(g): return "%d%% %s" % [roundi(parts[g] * 100), ITEMS[g][0]]))
+		var cost_ := " and ".join(c["in"].keys().map(func(g): return "%d %s" % [c["in"][g], ITEMS[g][0]])) if not c.has("coin") else "%s coins" % fmt(c.coin)
+		return "Brings bags of %s%s. Link it to a Sorter." % [", ".join(parts.keys().map(func(g): return "%d%% %s" % [roundi(parts[g] * 100), ITEMS[g][0]])), "" if cost_ == "" else ", for %s each" % cost_]
 	if c["in"].is_empty():
 		return "Makes %s." % ITEMS[c.out][0]
 	return "Turns %s into 1 %s." % [" and ".join(c["in"].keys().map(func(g): return "%d %s" % [c["in"][g], ITEMS[g][0].trim_suffix("s") if c["in"][g] == 1 else ITEMS[g][0]])), ITEMS[c.out][0].trim_suffix("s")]
