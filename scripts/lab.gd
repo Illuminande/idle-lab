@@ -37,7 +37,7 @@ const BUILD := [10, 30, 120, 600, 2700, 7200, 14400, 21600, 28800, 36000, 43200,
 ## The Town Hall takes goods like any other card, and grows while it gets them. For each
 ## level: hours to the next at full supply, then what it takes a minute.
 ## The later levels go faster than the hours below say: from level 6 on they shrink, to this part of them at 14.
-const HALL_SHORT := 0.35
+const HALL_SHORT := 0.46
 const HALL := [
 	[0.05, {"planks": 24, "copper": 24}],
 	[0.3, {"flour": 40, "smoked": 20}],
