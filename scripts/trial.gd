@@ -35,3 +35,33 @@ static func board() -> Lab:
 	lab.tidy()
 	lab.solve()
 	return lab
+
+
+## The start of the mixed bags sample: a small town, with a net and a Deep Mine to find uses for.
+static func bags() -> Lab:
+	var lab := Lab.new()
+	lab.guide = -1
+	lab.hall = 5
+	var at := func(kind: String, x: int, y: int, size: int) -> Dictionary:
+		var n := lab.add(kind, Vector2(x * 150, y * 270))
+		n.tier = size
+		return n
+	var forest: Dictionary = at.call("forest", 0, 0, 5)
+	var ore: Dictionary = at.call("copper_mine", 1, 0, 5)
+	var net: Dictionary = at.call("net", 3, 0, 2)
+	var deep: Dictionary = at.call("deep_mine", 5, 0, 2)
+	var saw: Dictionary = at.call("carpenter", 0, 1, 4)
+	var forge: Dictionary = at.call("smelter", 1, 1, 4)
+	var kiln: Dictionary = at.call("kiln", 2, 1, 3)
+	var fish: Dictionary = at.call("sorter", 3, 1, 1)
+	var rocks: Dictionary = at.call("sorter", 5, 1, 1)
+	var smoke: Dictionary = at.call("smokehouse", 3, 2, 3)
+	var store: Dictionary = at.call("store", 0, 2, 5)
+	var hall_: Dictionary = at.call("hall", 1, 2, 1)
+	var market: Dictionary = at.call("market", 3, 3, 4)
+	for w in [[forest, saw], [forest, kiln], [ore, forge], [saw, store], [forge, store], [net, fish], [fish, smoke], [kiln, smoke], [smoke, market], [deep, rocks], [rocks, store]]:
+		lab.link(w[0], w[1])
+	lab.credits = 300000.0
+	lab.stock = {"planks": 1500.0, "copper": 1500.0, "pot": 700.0, "iron": 600.0}
+	lab.solve()
+	return lab

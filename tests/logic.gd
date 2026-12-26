@@ -260,6 +260,7 @@ func _init() -> void:
 	q.advance(10.0)
 	check(q.stock.logs > 100.0 and q.stock.logs < 180.0, "keep half sells down: %.1f" % q.stock.logs)
 	var began := Time.get_ticks_msec()
+	q.rng.seed = 1   # a relic found on the way would change the price
 	q.advance(86400.0)
 	check(near(q.stock.logs, 100.0) and near(q.rate, 1.0), "to half, and stays there: %.2f, %.2f a second" % [q.stock.logs, q.rate])
 	var qc: Dictionary = q.add("carpenter", Vector2.ZERO)
@@ -467,8 +468,23 @@ func _tangle(from: int, to: int) -> void:
 				var use: float = g.run[n.id] * g.takes(n)[i]
 				if absf(in_ - use) > 0.001 * maxf(use, 0.05):
 					check(false, "seed %d %s takes %.3f %s but uses %.3f" % [seed_, n.kind, in_, i, use])
+		for n in g.nodes.filter(func(x): return Lab.is_sorter(x.kind) and x.bag != "" and g.row(x)[0].id == x.id):
+			var out := {}
+			for l in g.links.filter(func(x): return g.strapped(x.a, n.id)):
+				if l.has("g"):
+					out[l.g] = out.get(l.g, 0.0) + g.carry[l.id]
+				for sg in g.sold.get(l.id, {}):
+					out[sg] = out.get(sg, 0.0) + g.sold[l.id][sg]
+			var bags: float = g.row(n).reduce(func(sum, m): return sum + g.run[m.id], 0.0)
+			for part in Lab.bag_parts(n):
+				if absf(out.get(part, 0.0) + g.waste.get(n.id, {}).get(part, 0.0) - bags * Lab.bag_parts(n)[part]) > 0.003 * maxf(bags, 0.05):
+					check(false, "seed %d a Sorter's %s don't add up" % [seed_, part])
 		var moved := {}
 		for l in g.links:
+			if Lab.is_sorter(g.node_by_id(l.a).kind):   # one link brings several goods
+				for sg in g.sold.get(l.id, {}) if Lab.is_store(g.node_by_id(l.b).kind) else {}:
+					moved[sg] = moved.get(sg, 0.0) + g.sold[l.id][sg]
+				continue
 			if Lab.is_store(g.node_by_id(l.b).kind):
 				moved[g._good(l)] = moved.get(g._good(l), 0.0) + g.carry[l.id]
 			if l.has("g"):

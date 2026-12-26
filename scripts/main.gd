@@ -58,6 +58,8 @@ func _ready() -> void:
 	for k in CARDS:
 		if CARDS[k].out != "":
 			source[CARDS[k].out] = "bar" if Lab.is_forge(k) else CARDS[k].icon
+	for g in Lab.BAGS:
+		source[g] = "sack"
 	ground = Ground.new(self, smooth)
 	add_child(ground)
 	get_tree().quit_on_go_back = false
@@ -102,16 +104,26 @@ static func now() -> float:
 
 func save_game() -> void:
 	save_t = 0.0
-	if not testing and is_node_ready() and not Save.write(save_dir + "lab.json", lab, now()):
+	if not testing and is_node_ready() and not Save.write(save_dir + save_name(), lab, now()):
 		say("The game couldn't be saved. Is the phone full?", BAD, 5.0)
+
+
+## A sample keeps its own board, apart from any older sample's.
+static func save_name() -> String:
+	return "bags.json" if OS.has_feature("trial") else "lab.json"
 
 
 func load_game() -> void:
 	lab = Lab.new()
-	var d: Dictionary = Save.read(save_dir + "lab.json")
+	var d: Dictionary = Save.read(save_dir + save_name())
 	if OS.has_feature("trial") and int(d.get("lab", {}).get("v", 10)) < 10:   # a sample starts fresh
 		d = {}
-	if d.is_empty():
+	if d.is_empty() and OS.has_feature("trial"):
+		lab = Trial.bags()
+		notice = ["Mixed bags", "A Fishing Net and a Deep Mine bring up a few goods at once. A Sorter splits them.",
+			"Drag from a Sorter to any card that uses something in the bag. It works out which goods to send.",
+			"Red numbers on a Sorter are goods that go to waste. Find a use for them.", "Try building a Crab Bake. It needs something from both."]
+	elif d.is_empty():
 		lab.start()
 	else:
 		lab.from_dict(d.lab)
@@ -183,6 +195,11 @@ func _process(delta: float) -> void:
 		elif e.k == "forge":
 			var takes: Array = CARDS[lab.node_by_id(e.id).kind]["in"].keys()
 			say("This Forge now smelts %s." % ITEMS[takes[0]][0] + (" It needs %s too." % ITEMS[takes[1]][0] if takes.size() > 1 else ""), GOLD, 5.0)
+		elif e.k == "rare":
+			var many: String = "1 %s" % ITEMS[e.good][0].trim_suffix("s") if e.many < 2.0 else "%s %s" % [fmt(e.many), ITEMS[e.good][0]]
+			say("The Sorter found %s in a bag!" % many, GOLD, 6.0)
+			glow[e.id] = 1.0
+			_buzz()
 		elif e.k == "built":
 			glow[e.id] = 1.0
 	lab.events.clear()
@@ -344,7 +361,7 @@ func act(what: String, arg = null) -> void:
 			asking = "erase"
 			notice = ["Erase all progress?", "Your cards, goods, coins, Town Hall and relics all go, and you start again from the first mine.", "This can't be undone."]
 		"erase_yes":
-			Save.erase(save_dir + "lab.json")
+			Save.erase(save_dir + save_name())
 			notice = []
 			asking = ""
 			page = ""
@@ -607,6 +624,16 @@ func card_rows(kind: String, flag: Array, n: Dictionary, open_forge: bool) -> Ar
 				continue
 			var short: bool = not lab.has_input(n, g) or (lab.gets(n, g) < lab.needs(n, g) * Lab.FLAT_OUT)
 			rows.append([g, "", "%s/%s" % [fmt(roundf(lab.gets(n, g) * 60)), fmt(roundf(lab.needs(n, g) * 60))], BAD if short else TEXT])
+	elif Lab.is_sorter(kind):
+		var lost := lab.wasted(n) if not n.is_empty() else {}
+		for g in Lab.bag_parts(n):
+			var all: float = lab.run.get(n.id, 0.0) * Lab.bag_parts(n)[g]
+			rows.append([g, "", "%s/%s" % [fmt(roundf((all - lost[g]) * 60)), fmt(roundf(all * 60))] if lost.has(g) else "+%s" % fmt(roundf(all * 60)), BAD if lost.has(g) else TEXT])
+		if rows.is_empty():
+			rows.append(["", "splits mixed bags", "", DIM])
+	elif Lab.BAGS.has(c.out):
+		for g in Lab.BAGS[c.out].parts:
+			rows.append([g, "", "%d%%" % roundi(Lab.BAGS[c.out].parts[g] * 100), TEXT])
 	elif open_forge:
 		rows.append(["", "smelts any ore", "", DIM])
 	elif c["in"].is_empty():
@@ -754,6 +781,8 @@ func foot_word(kind: String, open_forge: bool, n: Dictionary) -> String:
 		return "a minute" if n.get("good", "") in ["", "all"] else ITEMS[n.good][0]
 	if Lab.is_hall(kind):
 		return "to level %d" % (lab.hall + 1) if not lab.hall_takes().is_empty() else "finished"
+	if Lab.is_sorter(kind):
+		return ITEMS[n.bag][0] if n.get("bag", "") != "" else "mixed bags"
 	return "bars" if open_forge else ITEMS[CARDS[kind].out][0]
 
 
@@ -837,7 +866,10 @@ func _board() -> void:
 		draw_polyline(curves[l.id], line.lerp(LAND, 0.12 if flow > 0.0 else 0.55), 5.0, true)
 		if flow > 0.0:
 			if good_of(l) != "":
-				parcels(curves[l.id], fposmod(clock * 60.0, 120.0), 120.0, good_of(l), col.lightened(0.25))
+				var mix: Array = lab.sold[l.id].keys() if lab.sold.has(l.id) and Lab.is_sorter(lab.node_by_id(l.a).kind) else [good_of(l)]
+				for i in mix.size():   # a link from a Sorter shows all it carries, one after another
+					var gap := 120.0 if mix.size() == 1 else 90.0
+					parcels(curves[l.id], fposmod(clock * 60.0 + i * gap, gap * mix.size()), gap * mix.size(), mix[i], Color(ITEMS[mix[i]][2]).lightened(0.25))
 			else:
 				arrows(curves[l.id], fposmod(clock * 60.0, 56.0), 56.0, INK)
 	var seen := Rect2(cam, vs / zoom).grow(20)
@@ -852,6 +884,8 @@ func _board() -> void:
 		var good := Lab.out_of(held)
 		if Lab.is_export(held.kind) and held.good == "" and to and not Lab.is_shop(to.kind) and not Lab.is_hall(to.kind) and lab.cant_link(held, to) == "":
 			good = lab._from_pile(to)
+		if Lab.is_sorter(held.kind) and to and lab.cant_link(held, to) == "":
+			good = lab.parts_for(held, to)[0]
 		var col := dye(good) if good != "" else INK
 		var goal := Rect2(to.pos, CARD) if to and lab.cant_link(held, to) == "" else Rect2(world(finger), Vector2.ZERO)
 		var pts := route(Rect2(held.pos, CARD), goal, held.id if goal.size.x > 0.0 else -1)
@@ -881,6 +915,8 @@ func _node(n: Dictionary) -> void:
 	var takes: bool = aim and lab.cant_link(held, n) == ""
 	var r: float = lab.run.get(n.id, 0.0)
 	var flag: Array = lab.flags.get(n.id, [])
+	if Lab.is_sorter(n.kind) and flag.size() > 4:   # room for more bags is no problem
+		flag = []
 	card(n.pos, n.kind, foot_line(n), TEXT if r > 0.0 or Lab.is_store(n.kind) else DIM, aim and not takes, foot_fill(n), flag, n)
 	if glow.has(n.id):
 		box(Rect2(n.pos, CARD).grow(10.0 * (1.0 - glow[n.id])), Color.TRANSPARENT, WAX, 4, 14)
@@ -997,6 +1033,11 @@ static func recipe(kind: String) -> String:
 		return "Sends goods out of storage to cards, a Market or the Town Hall."
 	if kind == "hall":
 		return "Grows while it gets these goods. Each level opens cards, and makes every card 8% faster."
+	if Lab.is_sorter(kind):
+		return "Splits a mixed bag. Link it to each card that uses something from it. Now and then it finds something rare."
+	if Lab.BAGS.has(c.out):
+		var parts: Dictionary = Lab.BAGS[c.out].parts
+		return "Bags of %s. Link it to a Sorter." % ", ".join(parts.keys().map(func(g): return "%d%% %s" % [roundi(parts[g] * 100), ITEMS[g][0]]))
 	if c["in"].is_empty():
 		return "Makes %s." % ITEMS[c.out][0]
 	return "Turns %s into 1 %s." % [" and ".join(c["in"].keys().map(func(g): return "%d %s" % [c["in"][g], ITEMS[g][0].trim_suffix("s") if c["in"][g] == 1 else ITEMS[g][0]])), ITEMS[c.out][0].trim_suffix("s")]
@@ -1067,7 +1108,7 @@ func _panel() -> void:
 	var y := low()
 	draw_rect(Rect2(0, y, vs.x, PANEL_H), SHEET)
 	draw_rect(Rect2(0, y, vs.x, 5), Color(Lab.SKILLS[CARDS[n.kind].skill].col))
-	card(Vector2(24, y + 24), n.kind, foot_line(n), TEXT, false, foot_fill(n), lab.flags.get(n.id, []), n)
+	card(Vector2(24, y + 24), n.kind, foot_line(n), TEXT, false, foot_fill(n), lab.flags.get(n.id, []) if not Lab.is_sorter(n.kind) else [], n)
 	text(Vector2(168, y + 62), CARDS[n.kind].name, 32, TEXT, 0, vs.x - 270, true)
 	var lines := []
 	var what := "Smelts whatever ore you link to it, one kind at a time." if Lab.is_forge(n.kind) and lab.ore_of(n) == "" else recipe(n.kind)
@@ -1088,12 +1129,14 @@ func _panel() -> void:
 				lines.append(["%s: %s of %s stored" % [good, fmt(floorf(have)), fmt(ceilf(left[g]))], DIM if have >= left[g] - 0.01 else BAD])
 			elif lab.busy(n) >= Lab.FLAT_OUT:
 				lines.append(["%s: gets the %s/min it needs" % [good, need], DIM])
+			elif Lab.is_sorter(n.kind):
+				lines.append(["%s: gets %s/min, can sort %s/min" % [good, got, need], DIM])
 			elif g in lab.shorts.get(n.id, []):
 				lines.append(["%s: needs %s/min, gets %s/min" % [good, need, got], BAD])
 			else:
 				lines.append(["%s: uses %s/min, and more is ready" % [good, got], DIM])
 	for t in fold(lab.state(n), 21, vs.x - 192):
-		lines.append([t, DIM if not lab.flags.has(n.id) else BAD if lab.flags[n.id][0] == "in" else FULL])
+		lines.append([t, DIM if not lab.flags.has(n.id) or (Lab.is_sorter(n.kind) and lab.flags[n.id].size() > 4 and lab.wasted(n).is_empty()) else BAD if lab.flags[n.id][0] == "in" else FULL])
 	for i in lines.size():
 		text(Vector2(168, y + 98 + i * 27), lines[i][0], 21, lines[i][1], 0, vs.x - 192)
 	var x := Rect2(vs.x - 84, y + 18, 66, 66)
@@ -1123,7 +1166,7 @@ func _panel() -> void:
 		slip(up, GOLD if can else PAPER.lerp(SHEET, 0.18))
 		text(up.position + Vector2(10, 34), ("Bring %s up to size %d" % ["the small one" if who.size() == 1 else "%d small ones" % who.size(), to] if who.size() < all else ("Upgrade to size %d" % to if all == 1 else "Upgrade all %d to size %d" % [all, to]) + (" of %d" % top if top < Lab.MAX_SIZE else "")), 26, INK if can else SOFT, 1, up.size.x - 20, true)
 		bill(up.position + Vector2(14, 63), up.size.x - 20, need, 20, true)
-		var gain := "Room grows to %s" % fmt(lab.holds() + who.size() * (Lab.holds_at(to) - Lab.holds_at(who[0].tier))) if Lab.is_store(n.kind) else "Catches up with the row" if who.size() < all else "%s 50%% more" % ["Sells" if Lab.is_shop(n.kind) else "Makes"]
+		var gain := "Room grows to %s" % fmt(lab.holds() + who.size() * (Lab.holds_at(to) - Lab.holds_at(who[0].tier))) if Lab.is_store(n.kind) else "Catches up with the row" if who.size() < all else "%s 50%% more" % ["Sells" if Lab.is_shop(n.kind) else "Sorts" if Lab.is_sorter(n.kind) else "Makes"]
 		text(up.position + Vector2(10, 90), "%s. Takes %s" % [gain, span(lab.time_to_build(to - 1))] if can else until(need), 20, INK if can else SOFT, 1, up.size.x - 20)
 		button(up, "up")
 	else:

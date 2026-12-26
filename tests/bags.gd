@@ -1,0 +1,128 @@
+extends SceneTree
+## Mixed bags and the Sorter.
+const Lab = preload("res://scripts/lab.gd")
+const Trial = preload("res://scripts/trial.gd")
+var fails := 0
+
+
+func check(ok: bool, what: String) -> void:
+	print(("PASS " if ok else "FAIL ") + what)
+	fails += 0 if ok else 1
+
+
+func near(a: float, b: float) -> bool:
+	return absf(a - b) <= maxf(1e-3, absf(b) * 1e-3)
+
+
+func put(g: Lab, kind: String, size := 1) -> Dictionary:
+	var n := g.add(kind, Vector2(g.nodes.size() * 400, 0))
+	n.tier = size
+	return n
+
+
+func _init() -> void:
+	for b in Lab.BAGS:
+		check(near(Lab.BAGS[b].parts.values().reduce(func(s, x): return s + x, 0.0), 1.0), "%s adds up" % b)
+	var g := Lab.new()
+	g.hall = 5
+	var net := put(g, "net")
+	var so := put(g, "sorter")
+	var store := put(g, "store", 10)
+	var pond := put(g, "pond")
+	check(g.cant_link(so, store) != "" and g.cant_link(pond, so).contains("mixed bag"), "a Sorter wants a bag first")
+	check(g.state(so).contains("Link a Fishing Net") and g.flags[so.id][1] == "no bags", "and says so")
+	check(g.link(net, so) != null and so.bag == "catch", "the bag sets what it splits")
+	var smoke := put(g, "smokehouse", 6)
+	var coal := put(g, "kiln", 9)
+	var wood := put(g, "forest", 12)
+	var shop := put(g, "market", 12)
+	g.link(wood, coal)
+	g.link(coal, smoke)
+	g.link(smoke, shop)
+	check(g.link(so, smoke) != null, "it links to a card that uses a part")
+	check(g.cant_link(so, put(g, "mill")).contains("doesn't use"), "but not to one that uses none")
+	g.solve()
+	var v: float = g.run[net.id]
+	check(near(v, g.full[net.id]) and near(g.gets(smoke, "fish"), v * 0.5), "the fish get through")
+	check(near(g.wasted(so).crab, v * 0.3) and near(g.wasted(so).logs, v * 0.2) and g.state(so).contains("Losing"), "the rest is lost: %s" % g.state(so))
+	g.link(so, store)
+	g.solve()
+	check(near(g.into.crab, v * 0.3) and near(g.into.logs, v * 0.2) and g.into.get("fish", 0.0) < 1e-3 and g.wasted(so).is_empty(), "an Import takes what is left, cards first")
+	g.stock.crab = g.holds()
+	g.solve()
+	check(near(g.wasted(so).crab, v * 0.3) and near(g.gets(smoke, "fish"), v * 0.5), "a full pile never stops the rest")
+	g.stock.clear()
+	# two parts to one card, and stone from another bag
+	var deep := put(g, "deep_mine")
+	var so2 := put(g, "sorter")
+	check(g.cant_link(deep, so).contains("busy"), "one kind of bag each")
+	g.link(deep, so2)
+	var bake := put(g, "crab_bake")
+	g.link(so, bake)
+	g.link(so2, bake)
+	var shop2 := put(g, "market", 12)
+	g.link(bake, shop2)
+	g.solve()
+	check(near(g.run[bake.id], minf(g.full[bake.id], v * 0.1)) and near(g.gets(bake, "crab"), g.run[bake.id] * 3) and near(g.gets(bake, "logs"), g.run[bake.id]) and near(g.gets(bake, "stone"), g.run[bake.id]), "one recipe fed from two bags: %.3f" % g.run[bake.id])
+	# forges
+	var f1 := put(g, "smelter", 4)
+	var f2 := put(g, "smelter", 4)
+	g.link(so2, f1)
+	g.link(so2, f2)
+	check(g.ore_of(f1) == "copper_ore" and g.ore_of(f2) == "iron_ore", "each Forge gets an ore of its own")
+	g.link(coal, f2)
+	g.link(f1, store)
+	g.link(f2, store)
+	g.solve()
+	check(g.run[f1.id] > 0.0 and g.run[f2.id] > 0.0, "and both work")
+	for l in g.links:
+		if l.a == so2.id and l.has("all") == false:
+			check(near(g.carry[l.id], g.run[so2.id] * (0.5 if l.g == "copper_ore" else 0.3)), "all of the %s" % l.g)
+	# nothing from nothing
+	for n in [so, so2]:
+		var parts: Dictionary = Lab.bag_parts(n)
+		var out := {}
+		for w in g.links.filter(func(l): return l.a == n.id):
+			for x in g.sold.get(w.id, {w.get("g", ""): g.carry[w.id]}):
+				out[x] = out.get(x, 0.0) + g.sold.get(w.id, {}).get(x, g.carry[w.id])
+		check(parts.keys().all(func(x): return near(out.get(x, 0.0) + g.wasted(n).get(x, 0.0), g.run[n.id] * parts[x])), "what goes in comes out or is lost: %s" % out)
+	# straps
+	var twin := g.add("sorter", so.pos + Vector2(150, 0))
+	g.moved()
+	g.solve()
+	check(g.row(so).size() == 2 and twin.bag == "catch", "a new Sorter beside one joins it")
+	twin.pos = so2.pos + Vector2(150, 0)
+	g.moved()
+	g.solve()
+	check(g.row(so2).size() == 1, "Sorters of different bags aren't strapped")
+	# storage
+	g.link(net, store)
+	g.stock.catch = 500.0
+	var ex := put(g, "export")
+	var so3 := put(g, "sorter")
+	check(g.link(ex, so3) != null and ex.good == "catch" and so3.bag == "catch", "bags come out of storage too")
+	# rare finds
+	g.rng.seed = 4
+	g.advance(3600.0 * 24, 300.0)
+	var finds: Array = g.events.filter(func(e): return e.k == "rare")
+	var worth := 0.0
+	for e in finds:
+		worth += e.many * Lab.ITEMS[e.good][1]
+	check(finds.size() > 3 and g.stock.get("pearl", 0.0) >= 1.0, "a day brings some rare finds: %d, worth %d" % [finds.size(), worth])
+	# saves
+	var h := Lab.new()
+	h.from_dict(JSON.parse_string(JSON.stringify(g.to_dict())))
+	g.solve()
+	h.solve()
+	check(h.links.size() == g.links.size() and near(h.rate, g.rate) and h.node_by_id(so.id).bag == "catch", "a save keeps it all")
+	g.sell(so)
+	g.solve()
+	check(not g.links.any(func(l): return so.id in [l.a, l.b]), "a sold Sorter takes its links along")
+	g.tidy()
+	var t := Trial.bags()
+	check(t.wasted(t.nodes[7]).has("crab") and t.nodes.all(func(n): return t.state(n) != ""), "the sample starts with something to solve")
+	for n in t.nodes:
+		print("  ", n.kind, " ", snappedf(t.run.get(n.id, 0.0) * 60, 0.1), "/min ", t.flags.get(n.id, []), " ", t.state(n))
+	print("  coins a second ", t.rate)
+	print("DONE fails=%d" % fails)
+	quit(fails)

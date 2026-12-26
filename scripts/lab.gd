@@ -9,6 +9,8 @@ const CARDS := Data.CARDS
 const ITEMS := Data.ITEMS
 const SKILLS := Data.SKILLS
 const RELICS := Data.RELICS
+const BAGS := Data.BAGS
+const RARE := 0.08          # what the rare finds are worth, next to all else in the bags
 
 const MAX_SIZE := 200
 const COPY := 4.0            # each further card of a kind costs this much more
@@ -95,6 +97,7 @@ var _gate := PackedByteArray()   # for each of those wires, how freely the pile 
 var _floors := {}        # good -> how low its Exports let the pile go
 var flags := {}          # card id -> ["in" or "out", a few words, the good, gets, needs], when something holds it back
 var shorts := {}         # card id -> every good it can't get more of
+var waste := {}          # Sorter (the first of its row) -> good -> how many a second nobody takes
 var carry := {}          # wire id -> goods a second
 var rate := 0.0          # coins a second
 var into := {}           # good -> how many a second go onto the pile
@@ -127,6 +130,8 @@ func add(kind: String, pos: Vector2) -> Dictionary:
 	if is_export(kind):
 		n.good = ""     # what it sends: a good, "all", or "" when nobody has said yet
 		n.keep = 0.0    # the part of the room it leaves filled
+	if is_sorter(kind):
+		n.bag = ""      # the kind of bag it splits, once one was linked to it
 	_next += 1
 	nodes.append(n)
 	_by_id[n.id] = n
@@ -147,7 +152,7 @@ static func is_hall(kind: String) -> bool:
 
 ## What one run of this card takes. For the Town Hall that is a second's worth.
 func takes(n: Dictionary) -> Dictionary:
-	return hall_takes() if is_hall(n.kind) else CARDS[n.kind]["in"]
+	return hall_takes() if is_hall(n.kind) else CARDS[n.kind]["in"] if not is_sorter(n.kind) else {n.bag: 1} if n.bag != "" else {}
 
 
 func hall_takes() -> Dictionary:
@@ -548,10 +553,91 @@ func _from_pile(b: Dictionary) -> String:
 			if open(ORES[o]) and stock.get(o, 0.0) > 0.0:
 				return o
 		return "copper_ore"
+	if is_sorter(b.kind) and b.bag == "":
+		for g in BAGS:
+			if stock.get(g, 0.0) > 0.0:
+				return g
+		return ""
 	for g in takes(b):
 		if not has_input(b, g):
 			return g
 	return ""
+
+
+# ---------------- mixed bags ----------------
+
+## Splits a mixed bag. Every link out of it takes the goods its card can use, and a link to
+## an Import or a shop takes all that is left. What nobody takes is lost.
+static func is_sorter(kind: String) -> bool:
+	return kind == "sorter"
+
+
+static func bag_parts(n: Dictionary) -> Dictionary:
+	return BAGS[n.bag].parts if n.get("bag", "") != "" else {}
+
+
+## The goods from this Sorter a card can use. A Forge takes just the one ore.
+func parts_for(a: Dictionary, b: Dictionary) -> Array:
+	var all: Array = bag_parts(a).keys()
+	if is_sink(b.kind):
+		return all
+	if not is_forge(b.kind):
+		return all.filter(func(g): return takes(b).has(g))
+	var on := ore_of(b)
+	if on != "":
+		return [on] if on in all else []
+	var ores := all.filter(func(g): return ORES.has(g) and open(ORES[g]))
+	var fresh := ores.filter(func(g): return not links.any(func(l): return strapped(l.a, a.id) and l.get("g", "") == g))
+	return (fresh if not fresh.is_empty() else ores).slice(0, 1)
+
+
+func parts_on(l: Dictionary) -> Array:
+	return [l.g] if l.has("g") else parts_for(_by_id[l.a], _by_id[l.b])
+
+
+## What a card's row wastes of each good, this card's part of it.
+func wasted(n: Dictionary) -> Dictionary:
+	var out := {}
+	var all: Dictionary = waste.get(row(n)[0].id, {})
+	for g in all:
+		out[g] = all[g] * share(n)
+	return out
+
+
+func _set_bag(n: Dictionary, bag: String) -> void:
+	for m in row(n).duplicate():
+		if m.bag != bag:
+			m.bag = bag
+			links = links.filter(func(l): return l.a != m.id or not parts_on(l).is_empty() and (not l.has("g") or BAGS[bag].parts.has(l.g)))
+	_rows.clear()
+
+
+## Sorters side by side split the same bags, if one of them has nothing linked yet.
+func _match_sorters() -> void:
+	var by := _by_spot()
+	for turn in 2:
+		for n in nodes:
+			if is_sorter(n.kind) and n.bag == "":
+				for x in [-SIZE.x - GRID, SIZE.x + GRID]:
+					var m: Dictionary = by.get(n.pos + Vector2(x, 0), {})
+					if n.bag == "" and m.get("bag", "") != "":
+						n.bag = m.bag
+
+
+func _look_in_bags(dt: float) -> void:
+	for n in nodes:
+		if not is_sorter(n.kind) or n.bag == "" or run.get(n.id, 0.0) <= 0.0:
+			continue
+		var b: Dictionary = BAGS[n.bag]
+		var worth_ := 0.0   # coins a second of rare finds
+		for g in b.parts:
+			worth_ += run[n.id] * b.parts[g] * ITEMS[g][1] * RARE
+		var every := maxf(b.every, ITEMS[b.rare][1] / worth_)
+		if rng.randf() < 1.0 - exp(-dt / every):
+			var many := floorf(every * worth_ / ITEMS[b.rare][1] + 0.001)
+			stock[b.rare] = maxf(stock.get(b.rare, 0.0), minf(stock.get(b.rare, 0.0) + many, holds()))
+			dirty = true
+			events.append({"k": "rare", "id": n.id, "good": b.rare, "many": many})
 
 
 # ---------------- straps ----------------
@@ -583,13 +669,17 @@ func _find_rows() -> void:
 		if by.get(n.pos, {}).get("id") != n.id:
 			_rows[n.id] = [n]
 			continue
-		if by.get(n.pos - beside, {}).get("kind") == n.kind:
+		if _alike(by.get(n.pos - beside, {}), n):
 			continue   # it gets its row from the first card on the left
 		var all := [n]
-		while by.get(all[-1].pos + beside, {}).get("kind") == n.kind:
+		while _alike(by.get(all[-1].pos + beside, {}), n):
 			all.append(by[all[-1].pos + beside])
 		for m in all:
 			_rows[m.id] = all
+
+
+static func _alike(a: Dictionary, b: Dictionary) -> bool:
+	return a.get("kind") == b.kind and a.get("bag", "") == b.get("bag", "")
 
 
 func _by_spot() -> Dictionary:
@@ -673,6 +763,18 @@ func cant_link(a: Dictionary, b: Dictionary, loading := false) -> String:
 		if rows and strapped(l.a, a.id) and strapped(l.b, b.id):
 			return "Cards strapped together share their links, so this one is there already."
 	var out := out_of(a)
+	if is_sorter(a.kind):
+		if a.bag == "":
+			return "Link a Fishing Net or a Deep Mine to the Sorter first."
+		if not parts_for(a, b).is_empty():
+			return ""
+		if is_forge(b.kind) and ore_of(b) != "" and bag_parts(a).keys().any(func(g): return ORES.has(g)):
+			return "This Forge is busy with %s. Build another Forge, or pull that link off first." % ITEMS[ore_of(b)][0]
+		return "%s doesn't use anything from the %s." % [CARDS[b.kind].name, ITEMS[a.bag][0]]
+	if is_sorter(b.kind) and out != "":
+		if not BAGS.has(out):
+			return "Only a mixed bag needs sorting. Nets and Deep Mines make those."
+		return "This Sorter is busy with %s. Build another one for this." % ITEMS[b.bag][0] if not b.bag in ["", out] and links.any(func(l): return strapped(l.b, b.id)) else ""
 	if is_export(a.kind) and out == "":
 		if is_store(b.kind):
 			return "Goods in an Import are already in storage."
@@ -680,7 +782,9 @@ func cant_link(a: Dictionary, b: Dictionary, loading := false) -> String:
 			return ""
 		if a.good == "all":
 			return "All goods can only go to a Market or the Town Hall. Pick one good for this Export first."
-		if takes(b).is_empty():
+		if is_sorter(b.kind) and _from_pile(b) == "":
+			return "There is no mixed bag in storage."
+		if takes(b).is_empty() and not is_sorter(b.kind):
 			return "%s doesn't need anything." % CARDS[b.kind].name
 		return "" if _from_pile(b) != "" else "It already has a link for everything it takes."
 	if is_export(a.kind) and is_store(b.kind):
@@ -716,6 +820,10 @@ func link(a: Dictionary, b: Dictionary):
 		if is_shop(b.kind):
 			a.keep = 1.0
 	var out := out_of(a)
+	if is_sorter(a.kind) and is_forge(b.kind):
+		out = parts_for(a, b)[0]
+	if is_sorter(b.kind):
+		_set_bag(b, out)
 	if is_forge(b.kind) and ORES.has(out) and ORES[out] != b.kind:
 		for m in row(b).duplicate():
 			_turn_forge(m, ORES[out])
@@ -725,6 +833,11 @@ func link(a: Dictionary, b: Dictionary):
 			l.all = true
 		else:
 			l.g = out
+	elif is_sorter(a.kind):
+		if is_forge(b.kind):
+			l.g = out
+		else:
+			l.all = true
 	_next += 1
 	links.append(l)
 	dirty = true
@@ -775,6 +888,8 @@ func solve() -> void:
 	dirty = false
 	_find_rows()
 	_match_forges()
+	_match_sorters()
+	_find_rows()
 	var waits := hall_waits()
 	if _rank.is_empty():
 		for g in ITEMS:
@@ -786,6 +901,11 @@ func solve() -> void:
 	_floors.clear()
 	for l in links:
 		var from: Dictionary = _by_id[l.a]
+		if is_sorter(from.kind):
+			for g in parts_on(l):
+				_wl.append({"l": l, "g": g, "pile": false})
+				_gate.append(0)
+			continue
 		if not is_export(from.kind):
 			_wl.append({"l": l, "g": _good(l), "pile": false})
 			_gate.append(0)
@@ -795,7 +915,7 @@ func solve() -> void:
 			var gate := _gate_of(g, from.keep)
 			if from.keep > 0.0 and from.keep < 1.0:
 				_floors.get_or_add(g, {})[from.keep * holds()] = true
-			if l.has("all") and not to_hall and (gate == 3 or (gate == 2 and from.keep == 0.0 and not links.any(func(x): return is_store(_by_id[x.b].kind) and _good(x) == g))):
+			if l.has("all") and not to_hall and (gate == 3 or (gate == 2 and from.keep == 0.0 and not links.any(func(x): return is_store(_by_id[x.b].kind) and brings(x, g)))):
 				continue   # nothing to sell of this one
 			_wl.append({"l": l, "g": g, "pile": true})
 			_gate.append(3 if to_hall and waits else gate)
@@ -806,7 +926,7 @@ func solve() -> void:
 			order.append(piles[e.g])
 	var places := {}
 	for n in order:
-		places[n.id] = _rank[n.good] + 1 if n.kind == "pile" else _rank[CARDS[n.kind].out]
+		places[n.id] = _rank[n.good] + 1 if n.kind == "pile" else _rank[n.bag] + 1.5 if is_sorter(n.kind) else _rank[CARDS[n.kind].out]
 	order.sort_custom(func(x, y): return places[x.id] < places[y.id])
 	var count_ := order.size()
 	var at := {}
@@ -855,6 +975,13 @@ func solve() -> void:
 	var stuffed := {}
 	for g in kept:
 		stuffed[g] = is_full(g)
+	var split := []     # Sorter -> good -> its wires. null for all other cards
+	for i in count_:
+		split.append(null)
+		if order[i].kind == "sorter" and order[i].bag != "":
+			split[i] = {}
+			for g in bag_parts(order[i]):
+				split[i][g] = PackedInt32Array(Array(outs[i]).filter(func(w): return good_on[w] == g))
 	var flow := PackedFloat64Array()   # goods a second on each wire
 	var asks := PackedFloat64Array()   # and what its card could use
 	flow.resize(wires)
@@ -887,7 +1014,9 @@ func solve() -> void:
 					room -= flow[w]
 				continue
 			var want := 0.0
-			for w in outs[i]:
+			if split[i] != null:   # as many bags as the good that is short takes
+				want = _bags_for(order[i], split[i], asks)
+			for w in outs[i] if split[i] == null else []:
 				want += asks[w]
 			want = cap[i] if order[i].kind == "hall" else minf(want, cap[i])
 			for g in ins[i].size():
@@ -933,7 +1062,11 @@ func solve() -> void:
 					if h != g:
 						lim = minf(lim, maxf(bring[h] * slack, cap[i] * 0.02 if slack > 1.0 else 0.0))
 				limit[i][g] = lim
-			if not outs[i].is_empty():
+			if split[i] != null:
+				for g in split[i]:
+					if not split[i][g].is_empty():
+						_share(can * bag_parts(order[i])[g], split[i][g], asks, flow, last)
+			elif not outs[i].is_empty():
 				_share(can, outs[i], asks, flow, last)
 	# last, from the shops back: every wire carries just what its card uses
 	carry.clear()
@@ -941,6 +1074,7 @@ func solve() -> void:
 	run.clear()
 	into.clear()
 	off.clear()
+	waste.clear()
 	rate = 0.0
 	for i in range(count_ - 1, -1, -1):
 		var n: Dictionary = order[i]
@@ -961,6 +1095,14 @@ func solve() -> void:
 		var sent := 0.0
 		for w in outs[i]:
 			sent += flow[w]
+		if split[i] != null:
+			sent = _bags_for(n, split[i], flow)
+			for g in split[i]:
+				var lost: float = sent * bag_parts(n)[g]
+				for w in split[i][g]:
+					lost -= flow[w]
+				if lost > sent * 0.002:
+					waste.get_or_add(n.id, {})[g] = lost
 		if n.kind == "pile":
 			off[n.good] = sent
 			continue
@@ -1007,6 +1149,17 @@ func solve() -> void:
 					var part: float = full[m.id] / maxf(full[n.id], 1e-9)
 					flags[m.id][3] *= part
 					flags[m.id][4] *= part
+
+
+## How many bags it takes for what is on these wires.
+static func _bags_for(n: Dictionary, by: Dictionary, on: PackedFloat64Array) -> float:
+	var most := 0.0
+	for g in by:
+		var sum := 0.0
+		for w in by[g]:
+			sum += on[w]
+		most = maxf(most, sum / bag_parts(n)[g])
+	return most
 
 
 ## Shares `amount` over wires: cards first, then shops and Imports. Small asks are met in
@@ -1091,11 +1244,13 @@ func _find_limits(order: Array, ins: Array, outs: Array, at: Dictionary, flow: P
 			return true
 		if _gate[w] == 3:
 			return false
+		if waste.get(order[a].id, {}).has(_wl[w].g):
+			return true
 		var sum := 0.0
 		for v in outs[a]:
-			sum += flow[v]
+			sum += flow[v] if _wl[v].g == _wl[w].g else 0.0
 		for v in outs[a]:
-			if v != w and last[v] == 1 and flow[v] > 1e-6 and (last[w] != 2 or flow[w] < sum * 0.45):
+			if _wl[v].g == _wl[w].g and v != w and last[v] == 1 and flow[v] > 1e-6 and (last[w] != 2 or flow[w] < sum * 0.45):
 				return true
 		return false
 	for i in order.size():
@@ -1138,9 +1293,11 @@ func _find_limits(order: Array, ins: Array, outs: Array, at: Dictionary, flow: P
 			var b: int = at[_wl[w].l.b]
 			var to: Dictionary = order[b]
 			if is_store(to.kind):
-				wants[i] = wants[i] or not is_full(CARDS[n.kind].out) or _selling(CARDS[n.kind].out)
-			elif wants[b] and (is_shop(to.kind) or (busy(to) < FLAT_OUT and CARDS[n.kind].out in tight[b])):
+				wants[i] = wants[i] or not is_full(_wl[w].g) or _selling(_wl[w].g)
+			elif wants[b] and (is_shop(to.kind) or (busy(to) < FLAT_OUT and _wl[w].g in tight[b])):
 				wants[i] = true
+		if is_sorter(n.kind) and n.bag == "":
+			flags[n.id] = ["in", "no bags", ""]
 		var want: Array = takes(n).keys()
 		for g in want.size():
 			if ins[i][g].is_empty() and not flags.has(n.id):
@@ -1207,6 +1364,10 @@ func _links_in(n: Dictionary) -> Array:
 
 ## Does this link carry the good, or would it?
 func brings(l: Dictionary, good: String) -> bool:
+	if is_sorter(_by_id[l.a].kind):
+		return good in parts_on(l)
+	if is_store(_by_id[l.b].kind):
+		return _good(l) == good
 	return good in hall_goods(l) or is_shop(_by_id[l.b].kind) if l.has("all") else _good(l) == good
 
 
@@ -1221,7 +1382,7 @@ func has_input(n: Dictionary, good: String) -> bool:
 func culprit(n: Dictionary) -> Dictionary:
 	var c := n
 	while flags.has(c.id) and flags[c.id][0] == "in":
-		var from := links.filter(func(l): return strapped(l.b, c.id) and _good(l) == flags[c.id][2])
+		var from := links.filter(func(l): return strapped(l.b, c.id) and brings(l, flags[c.id][2]))
 		if from.is_empty() or is_export(_by_id[from[0].a].kind):
 			break
 		c = _by_id[from[0].a]
@@ -1249,6 +1410,16 @@ func state(n: Dictionary) -> String:
 			"saving up": return "The Town Hall starts once storage has all it needs for this level."
 			"keeping it": return "It only sends what doesn't fit in storage, and there is still room." if n.keep == 1.0 else "It leaves storage half full, and there isn't more than that."
 		return "None left in storage."
+	if is_sorter(n.kind):
+		if n.bag == "":
+			return "Link a Fishing Net or a Deep Mine to it."
+		if not links.any(func(l): return strapped(l.a, n.id)):
+			return "Link it to cards that use what is in the bags. An Import or a Market takes all that is left."
+		var lost := wasted(n)
+		if not lost.is_empty():
+			return "Losing %s a minute. Link it to a card that uses them, or to an Import." % " and ".join(lost.keys().map(func(g): return "%d %s" % [maxi(1, roundi(lost[g] * 60.0)), ITEMS[g][0]]))
+		if has_input(n, n.bag) and run.get(n.id, 0.0) > 0.0 and busy(n) < FLAT_OUT:
+			return "Sorting every bag it gets, and nothing is lost."
 	if is_hall(n.kind) and takes(n).is_empty():
 		return "As grand as it gets."
 	if is_shop(n.kind):
@@ -1257,7 +1428,7 @@ func state(n: Dictionary) -> String:
 		return "It could sell more. Link more goods to it, or an Export."
 	if not f.is_empty() and f[0] == "in" and not has_input(n, f[2]):
 		return "Stopped. Link a card that makes %s." % ("ore" if is_forge(n.kind) and ORES.has(f[2]) else ITEMS[f[2]][0])
-	if not is_hall(n.kind) and not links.any(func(l): return strapped(l.a, n.id)):
+	if not is_hall(n.kind) and not is_sorter(n.kind) and not links.any(func(l): return strapped(l.a, n.id)):
 		return "Stopped. Its %s have nowhere to go: link it to a card that uses them, an Import or a shop." % ITEMS[CARDS[n.kind].out][0] if ITEMS[CARDS[n.kind].out][0].ends_with("s") else "Stopped. Its %s has nowhere to go: link it to a card that uses it, an Import or a shop." % ITEMS[CARDS[n.kind].out][0]
 	if is_hall(n.kind) and hall_waits() and (f.is_empty() or f[0] == "out"):
 		var left := hall_left()
@@ -1276,7 +1447,7 @@ func state(n: Dictionary) -> String:
 		return "Working at %d%% speed." % pct
 	if f[0] == "in":
 		var c := culprit(n)
-		if flags.has(c.id) and links.any(func(l): return strapped(l.b, c.id) and l.has("g") and l.g == flags[c.id][2]):
+		if flags.has(c.id) and links.any(func(l): return strapped(l.b, c.id) and l.has("g") and is_export(_by_id[l.a].kind) and l.g == flags[c.id][2]):
 			var g: String = flags[c.id][2]
 			if stock.get(g, 0.0) > 0.01:
 				return "Working at %d%% speed. The Export is keeping %s back." % [pct, ITEMS[g][0]]
@@ -1325,6 +1496,7 @@ func step(dt: float) -> void:
 		if (stock[g] >= most - 0.001) != (was >= most - 0.001) or (stock[g] <= 0.001) != (was <= 0.001):
 			dirty = true   # full or empty now: goods run differently
 	_check_hall()
+	_look_in_bags(dt)
 	_look_for_relic(dt)
 
 
@@ -1410,7 +1582,9 @@ func tidy() -> void:
 	var rows := {}
 	var rank := ITEMS.keys()
 	var order := nodes.duplicate()
-	order.sort_custom(func(x, y): return rank.find(CARDS[x.kind].out) < rank.find(CARDS[y.kind].out) if CARDS[x.kind].out != "" and CARDS[y.kind].out != "" else CARDS[y.kind].out == "" and CARDS[x.kind].out != "")
+	var place := func(n: Dictionary) -> float:
+		return rank.find(CARDS[n.kind].out) if CARDS[n.kind].out != "" else rank.find(n.bag) + 0.5 if is_sorter(n.kind) and n.bag != "" else 9999.0
+	order.sort_custom(func(x, y): return place.call(x) < place.call(y))
 	for n in order:
 		var d := 0
 		for l in links:
@@ -1459,7 +1633,7 @@ func tidy() -> void:
 # ---------------- saves ----------------
 
 func to_dict() -> Dictionary:
-	var ns := nodes.map(func(n): return {"id": n.id, "kind": n.kind, "x": n.pos.x, "y": n.pos.y, "tier": n.tier, "made": n.made, "left": n.left, "to": n.get("to", 0), "paid": n.paid, "goods": n.goods, "good": n.get("good", ""), "keep": n.get("keep", 0.0)})
+	var ns := nodes.map(func(n): return {"id": n.id, "kind": n.kind, "x": n.pos.x, "y": n.pos.y, "tier": n.tier, "made": n.made, "left": n.left, "to": n.get("to", 0), "paid": n.paid, "goods": n.goods, "good": n.get("good", ""), "keep": n.get("keep", 0.0), "bag": n.get("bag", "")})
 	return {"v": 12, "nodes": ns, "links": links.duplicate(true), "stock": stock.duplicate(), "hall": hall, "hall_work": hall_work, "hall_on": hall_on, "relics": relics.keys(),
 		"credits": credits, "played": played, "guide": guide, "next_id": _next}
 
@@ -1510,6 +1684,8 @@ func from_dict(d: Dictionary) -> void:
 		if is_export(kind):
 			m.good = str(n.get("good", ""))
 			m.keep = float(n.get("keep", 0.0))
+		if is_sorter(kind):
+			m.bag = str(n.get("bag", "")) if BAGS.has(str(n.get("bag", ""))) else ""
 		nodes.append(m)
 		_by_id[m.id] = m
 		_next = maxi(_next, m.id + 1)
