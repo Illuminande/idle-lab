@@ -124,7 +124,7 @@ func follow(delta: float) -> void:
 		queue_redraw()
 	position = at
 	scale = Vector2(board.zoom, board.zoom)
-	if clock >= next_look and not laying and not (board.mode in ["card", "new"]):
+	if clock >= next_look and not laying and not (board.mode in ["card", "new", "group"]):
 		next_look = clock + 0.3
 		var k: int = board.lab.get_instance_id()
 		for n in board.lab.nodes:

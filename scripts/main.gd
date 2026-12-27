@@ -45,6 +45,8 @@ var paused_at := 0.0
 var testing := false         # on a throwaway board
 var fast := 1
 var ground: Ground
+var ready := 0               # upgrades there are goods for
+var ready_t := 0.0
 var notice_was := []
 var notice_age := 0.0
 var asking := ""            # what the message box wants a yes for
@@ -178,6 +180,9 @@ func _catch_up(seconds: float) -> void:
 		notice.append("+" + ", ".join(most.slice(0, 5).map(func(g): return "%s %s" % [fmt(floorf(got.goods[g])), ITEMS[g][0]])) + (" and %d more kinds of goods" % (most.size() - 5) if most.size() > 5 else ""))
 	if got.built > 0:
 		notice.append("%d upgrade%s finished building" % [got.built, "" if got.built == 1 else "s"])
+	var slow: Array = lab.slowest()
+	if not slow.is_empty():
+		notice.append("Slowest card: %s, size %d. It holds back %s." % [CARDS[slow[0].kind].name, slow[0].tier, "1 card" if slow[1] == 1 else "%d cards" % slow[1]])
 	for r in got.relics:
 		notice.append("Relic found: %s" % Lab.RELICS[r][0])
 
@@ -198,6 +203,10 @@ func _layout() -> void:
 func _process(delta: float) -> void:
 	clock += delta
 	awake -= delta
+	_rest(delta)
+	if not past.is_empty() and past[-1].of != lab:
+		past.clear()   # another board
+	group = group if group.keys().all(func(id): return lab.node_by_id(id) != null) else {}
 	Engine.max_fps = 60 if awake > 0.0 else 30   # easy on the battery while you only watch
 	_layout()
 	lab.step(minf(delta, 0.25))
@@ -415,24 +424,39 @@ func act(what: String, arg = null) -> void:
 			lab.set_keep(lab.node_by_id(chosen), arg)
 			said.clear()
 			_buzz()
+		"undo":
+			undo()
+			_buzz()
+		"lasso":
+			page = ""
+			lasso_next = true
+			say("Drag a box around the cards to move.", TEXT, 4.0)
+		"up_all":
+			remember("upgrades started")
+			var many: int = lab.upgrade_all()
+			say("%d upgrade%s started." % [many, "" if many == 1 else "s"], GOLD)
+			_buzz()
 		"cut":
+			remember("link removed")
 			lab.unlink(picked)
 			picked = null
 		"up":
 			sure = false
 			var n: Dictionary = lab.node_by_id(chosen)
-			if lab.upgrade(n):
-				_buzz()
-			else:
-				say("You need %s." % missing(lab.up_cost(n)), BAD)
+			remember("%s upgrade" % CARDS[n.kind].name)
+			if not lab.upgrade(n):
+				lab.enqueue(n)
+			_buzz()
 		"sell":
 			if sure:
 				var n: Dictionary = lab.node_by_id(chosen)
 				chosen = null
+				remember("%s sold" % CARDS[n.kind].name)
 				say("Sold for %s." % fmt(lab.sell(n)), GOLD)
 			else:
 				sure = true
 		"tidy":
+			remember("tidy up")
 			lab.tidy()
 			page = ""
 			fit()
@@ -732,6 +756,8 @@ func card(at: Vector2, kind: String, line: String, line_col: Color, dim := false
 	if not n.is_empty() and not Lab.is_export(kind):
 		text(Vector2(art.position.x + 3, art.end.y - 4), "level" if Lab.is_hall(kind) else "size", 12, Color(SOFT, fade))
 		text(Vector2(art.position.x + 4, art.end.y - 4), str(lab.hall if Lab.is_hall(kind) else n.tier), 17, Color(INK, fade), 2, art.size.x - 7, true)
+		if not Lab.is_hall(kind) and not Lab.is_store(kind):   # how much of the time it works
+			text(Vector2(art.position.x + 3, art.end.y - 19), "%d%%" % roundi(lab.busy(n) * 100), 12, Color(INK if lab.busy(n) >= Lab.FLAT_OUT else SOFT, fade))
 	var y := art.end.y
 	draw_rect(Rect2(at.x + 12, y, CARD.x - 24, 1), Color(ink, 0.5 * fade))
 	y += 1
@@ -758,7 +784,8 @@ func card(at: Vector2, kind: String, line: String, line_col: Color, dim := false
 	else:
 		if busy > 0.01:
 			draw_rect(Rect2(foot, Vector2((CARD.x - 24) * busy, 3)), ink)
-		text(at + Vector2(9, CARD.y - FOOT + 12), foot_word(kind, open_forge, n), 12, Color(SOFT, fade), 1, CARD.x - 18)
+		var next: bool = not n.is_empty() and not lab.queue.is_empty() and lab.queued(n)
+		text(at + Vector2(9, CARD.y - FOOT + 12), "size %d queued" % (n.tier + 1) if next else foot_word(kind, open_forge, n), 12, Color(WAX if next else SOFT, fade), 1, CARD.x - 18)
 	text(at + Vector2(9, CARD.y - FOOT + 27), line, 16, Color(SOFT if line_col == DIM else INK, fade), 1, CARD.x - 18, true)
 
 
@@ -877,7 +904,7 @@ func _draw() -> void:
 
 func _board() -> void:
 	draw_set_transform(-cam * zoom, 0.0, Vector2(zoom, zoom))
-	if mode in ["card", "new"] and moved:
+	if mode in ["card", "new", "group"] and moved:
 		var g := Lab.GRID * 2.0
 		var a := world(Vector2.ZERO).snapped(Vector2(g, g))
 		var b := world(vs)
@@ -923,6 +950,10 @@ func _board() -> void:
 		var pts := route(Rect2(held.pos, CARD), goal, held.id if goal.size.x > 0.0 else -1)
 		if pts.size() > 1:
 			draw_polyline(curve(pts), col, 5.0, true)
+	for id in group:
+		ring(Rect2(lab.node_by_id(id).pos, CARD))
+	if mode == "lasso" and moved:
+		box(Rect2(grab, Vector2.ZERO).expand(world(finger)), Color(GOLD, 0.15), WAX, 4)
 	if mode == "new" and finger.y < low():
 		ring(Rect2(free_spot(world(finger) - CARD * Vector2(0.5, 0.75), null, held_kind), CARD))
 	draw_set_transform(Vector2.ZERO)
@@ -973,6 +1004,22 @@ func _over() -> void:
 			var q: Vector2 = f.get_center() + s * 14
 			draw_polyline(PackedVector2Array([q - Vector2(s.x * 10, 0), q, q - Vector2(0, s.y * 10)]), INK, 3.0)
 		button(f, "fit")
+		if not past.is_empty():
+			var u := Rect2(vs.x - 146, low() - 76, 60, 60)
+			slip(u)
+			var c := u.get_center() + Vector2(2, 3)
+			draw_arc(c, 13, -PI * 0.85, PI * 0.6, 20, INK, 3.5, true)
+			var tip := c + Vector2.from_angle(-PI * 0.85) * 13
+			draw_colored_polygon(PackedVector2Array([tip + Vector2(-9, -3), tip + Vector2(8, -4), tip + Vector2(-2, 10)]), INK)
+			button(u, "undo")
+		if clock >= ready_t or ready_t > clock + 1.0:
+			ready_t = clock + 0.5
+			ready = lab.ready_up().size()
+		if ready > 1 and chosen == null:
+			var a := Rect2(16, low() - 76, 190, 60)
+			slip(a, GOLD)
+			text(a.position + Vector2(8, 38), "Upgrade all %d" % ready, 23, INK, 1, a.size.x - 16, true)
+			button(a, "up_all")
 	if lab.guide >= 0:
 		_guide()
 
@@ -1144,6 +1191,9 @@ func _panel() -> void:
 	var what := "Smelts whatever ore you link to it, one kind at a time." if Lab.is_forge(n.kind) and lab.ore_of(n) == "" else recipe(n.kind)
 	if CARDS[n.kind].out != "" and not Lab.is_mixed(n.kind):
 		what += " Sells for %s each." % fmt(ITEMS[CARDS[n.kind].out][1])
+	var less := Lab.thrift(lab._low(n))
+	if less > 0 and not CARDS[n.kind]["in"].is_empty():
+		what += " At this size it takes %d%% less." % (less * 10)
 	for t in fold(what, 21, vs.x - 192):
 		lines.append([t, TEXT])
 	if not (Lab.is_forge(n.kind) and lab.ore_of(n) == ""):
@@ -1183,7 +1233,8 @@ func _panel() -> void:
 	if busy != null:
 		slip(up)
 		text(up.position + Vector2(10, 44), "Building size %d" % busy.get("to", busy.tier + 1), 28, INK, 1, up.size.x - 20, true)
-		text(up.position + Vector2(10, 78), "done in %s" % span(busy.left), 22, WAX, 1, up.size.x - 20)
+		text(up.position + Vector2(10, 78), "done in %s. %s" % [span(busy.left), "The next is queued" if lab.queued(n) else "Tap to queue the next"], 22, WAX, 1, up.size.x - 20)
+		button(up, "up")
 	elif lab.can_grow(n):
 		var who: Array = lab.up_who(n)
 		var all: int = lab.row(n).size()
@@ -1191,11 +1242,13 @@ func _panel() -> void:
 		var top: int = lab.limit(n)
 		var need: Dictionary = lab.up_cost(n)
 		var can: bool = lab.has_goods(need)
-		slip(up, GOLD if can else PAPER.lerp(SHEET, 0.18))
+		var waits: bool = lab.queued(n)
+		var late: bool = need.values().any(func(v): return v > lab.holds())
+		slip(up, GOLD if can else PAPER if waits else PAPER.lerp(SHEET, 0.18))
 		text(up.position + Vector2(10, 34), ("Bring %s up to size %d" % ["the small one" if who.size() == 1 else "%d small ones" % who.size(), to] if who.size() < all else ("Upgrade to size %d" % to if all == 1 else "Upgrade all %d to size %d" % [all, to]) + (" of %d" % top if top < Lab.MAX_SIZE else "")), 26, INK if can else SOFT, 1, up.size.x - 20, true)
 		bill(up.position + Vector2(14, 63), up.size.x - 20, need, 20, true)
-		var gain := "Room grows to %s" % fmt(lab.holds() + who.size() * (Lab.holds_at(to) - Lab.holds_at(who[0].tier))) if Lab.is_store(n.kind) else "Catches up with the row" if who.size() < all else "%s 50%% more" % ["Sells" if Lab.is_shop(n.kind) else "Makes"]
-		text(up.position + Vector2(10, 90), "%s. Takes %s" % [gain, span(lab.time_to_build(to - 1))] if can else until(need), 20, INK if can else SOFT, 1, up.size.x - 20)
+		var gain := "Room grows to %s" % fmt(lab.holds() + who.size() * (Lab.holds_at(to) - Lab.holds_at(who[0].tier))) if Lab.is_store(n.kind) else "Catches up with the row" if who.size() < all else "%s 50%% more%s" % ["Sells" if Lab.is_shop(n.kind) else "Makes", ", takes 10% less" if Lab.thrift(to) > Lab.thrift(who[0].tier) and not CARDS[n.kind]["in"].is_empty() else ""]
+		text(up.position + Vector2(10, 90), "%s. Takes %s" % [gain, span(lab.time_to_build(to - 1))] if can else ("Queued. %s" if waits else "%s. Tap to queue it") % until(need) if not late else until(need), 20, INK if can else WAX if waits else SOFT, 1, up.size.x - 20)
 		button(up, "up")
 	else:
 		slip(up)
@@ -1321,7 +1374,7 @@ func _relics() -> void:
 
 func _menu() -> void:
 	var y := top() + 30
-	var rows := [["Tidy up", "Lays your cards out in neat rows", "tidy"]]
+	var rows := [["Tidy up", "Lays your cards out in neat rows", "tidy"], ["Move several cards", "Draw a box around them. Holding the board works too", "lasso"]]
 	if testing:
 		rows = [["Back to my own board", "Nothing here is kept", "mine"], ["Tidy up", "Lays the cards out in neat rows", "tidy"],
 			["60x speed: %s" % ("on" if fast > 1 else "off"), "Only while trying things out", "fast"]]

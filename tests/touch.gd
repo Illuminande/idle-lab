@@ -264,6 +264,59 @@ func run() -> void:
 	touch(Vector2(100, 300), false)
 	check(m.zoom < z and m.mode == "", "pinching zooms")
 	await press("fit")
+	# undo, the queue, upgrade all and moving a group
+	m.toast_t = 0.0
+	var mark: int = lab.links.size()
+	await drag(m.screen(m.out_port(mine)), mid(shop))
+	check(lab.links.size() == mark + 1, "one more link")
+	await press("undo")
+	lab = m.lab
+	check(lab.links.size() == mark, "undo takes it off again")
+	mine = m.first("deep_mine")
+	smelt = m.first("smelter")
+	shop = m.first("market")
+	var stood: Vector2 = shop.pos
+	await drag(mid(shop), mid(shop) + Vector2(150, 60))
+	check(m.first("market").pos != stood, "a card is moved")
+	await press("undo")
+	lab = m.lab
+	check(m.first("market").pos == stood, "and undo puts it back")
+	mine = m.first("deep_mine")
+	var coins: float = lab.credits
+	await drag(mid(mine), m.sell_box().get_center())
+	check(m.first("deep_mine") == null, "a card is sold")
+	await press("undo")
+	lab = m.lab
+	mine = m.first("deep_mine")
+	check(mine != null and absf(lab.credits - coins) < 10.0, "and undo brings it back")
+	lab.stock.clear()
+	await tap(mid(mine))
+	await press("up")
+	check(lab.queued(mine), "without the goods the button queues the upgrade")
+	await shot("8_queued")
+	await press("close")
+	m.fit()
+	for k in ["planks", "copper"]:
+		lab.stock[k] = 2000.0
+	lab.queue.clear()
+	m.ready_t = 0.0
+	await shot("8b_all")
+	await press("up_all")
+	check(lab.nodes.filter(func(n): return n.left > 0.0).size() > 1, "one tap upgrades all")
+	var all := {}
+	for n in lab.nodes:
+		all[n.id] = n.pos
+	await press("tab", "menu")
+	await shot("8c_menu")
+	await press("lasso")
+	await drag(Vector2(12, m.top() + 12), Vector2(m.vs.x - 12, m.low() - 90), "8d_box")
+	check(m.group.size() > 2, "a box picks cards: %d" % m.group.size())
+	var some: int = m.group.keys()[0]
+	await drag(mid(lab.node_by_id(some)), mid(lab.node_by_id(some)) + Vector2(60, 90) * m.zoom)
+	var by: Vector2 = lab.node_by_id(some).pos - all[some]
+	check(by != Vector2.ZERO and m.group.keys().all(func(id): return lab.node_by_id(id).pos - all[id] == by), "and they move together: %s" % by)
+	await shot("8e_group")
+	m.group = {}
 	m.save_game()
 	m.lab = Trial.board()
 	m.testing = true

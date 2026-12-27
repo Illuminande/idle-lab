@@ -59,6 +59,11 @@ var grab := Vector2.ZERO
 var tray_x := 0.0
 var tray_skill := "mining"
 var tray_tip := ""
+var group := {}              # id -> where it stood: cards that are moved together
+var lasso_next := false      # the next drag on the board draws a box
+var still := 0.0             # seconds the finger has been down
+var past := []               # the board before each of the last things that were done, for undo
+var pulled := false          # the link in hand came off a card
 var paths := {}              # wire id -> its corners
 var curves := {}             # wire id -> the same with round corners, for drawing
 var paths_key := 0
@@ -68,6 +73,33 @@ var laid := {}               # card id -> where it stood when the links were las
 
 func act(_what: String, _arg = null) -> void:
 	pass
+
+
+## Call this before something changes, so it can be taken back.
+func remember(what: String) -> void:
+	past.append({"what": what, "lab": lab.to_dict().duplicate(true), "played": lab.played, "luck": lab.rng.state, "of": lab})
+	if past.size() > 20:
+		past.pop_front()
+
+
+## The board as it was before the last thing, with the time since then played again.
+func undo() -> void:
+	if past.is_empty():
+		return
+	var was: Dictionary = past.pop_back()
+	var gone: float = lab.played - was.played
+	var back := Lab.new()
+	back.from_dict(was.lab)
+	back.rng.state = was.luck
+	back.advance(clampf(gone, 0.0, 86400.0), 60.0)
+	back.events.clear()
+	for p in past:
+		p.of = back
+	lab = back
+	chosen = null
+	picked = null
+	group = {}
+	say("Undone: %s." % was.what, TEXT)
 
 
 func say(t: String, col := TEXT, secs := 2.6) -> void:
@@ -206,6 +238,8 @@ func lay_wires() -> void:
 		paths = {}
 		curves = {}
 		paths_key = 0
+	if mode == "group" and moved:
+		return   # they find their new way once the cards land
 	var dragging: bool = mode == "card" and moved
 	var key := hash([lab.nodes.map(func(n): return [n.id, n.pos]), lab.links.map(func(l): return l.id), dragging])
 	if key == paths_key:
@@ -484,7 +518,9 @@ func _input(e: InputEvent) -> void:
 			if touches.size() == 1:
 				finger_id = e.index
 				_press(p)
-			elif touches.size() == 2 and mode in ["card", "wire", "pull", "pan"]:
+			elif touches.size() == 2 and mode in ["card", "wire", "pull", "pan", "group", "lasso"]:
+				if mode == "group":
+					_put_back()
 				if mode == "card":   # what was being dragged goes back
 					held.pos = held_from
 					lab.moved()
@@ -521,6 +557,8 @@ func _press(p: Vector2) -> void:
 	finger = p
 	moved = false
 	held = null
+	still = 0.0
+	pulled = false
 	mode = "done"
 	for h in hits:
 		if h.rect.has_point(p):
@@ -543,13 +581,31 @@ func _press(p: Vector2) -> void:
 	else:
 		var n = card_at(world(p))
 		if n:
-			mode = "card"
+			mode = "group" if group.has(n.id) else "card"
+			for id in group:
+				group[id] = lab.node_by_id(id).pos
 			held = n
 			held_from = n.pos
 			grab = world(p) - n.pos
 		else:
-			mode = "pan"
+			mode = "lasso" if lasso_next else "pan"
+			lasso_next = false
 			grab = world(p)
+
+
+func _put_back() -> void:
+	for id in group:
+		lab.node_by_id(id).pos = group[id]
+	lab.moved()
+
+
+## A finger that rests on the bare board starts a box around cards.
+func _rest(dt: float) -> void:
+	still += dt
+	if mode == "pan" and not moved and still > 0.4:
+		mode = "lasso"
+		_buzz()
+		say("Drag a box around the cards to move.", TEXT)
 
 
 func _drag(p: Vector2) -> void:
@@ -566,11 +622,18 @@ func _drag(p: Vector2) -> void:
 				chosen = null
 				picked = null
 			held.pos = world(p) - grab
+		"group":
+			chosen = null
+			picked = null
+			for id in group:
+				lab.node_by_id(id).pos = group[id] + world(p) - grab - held_from
 		"pull":   # the end of a wire comes off in your hand
 			for l in lab.links:
 				if l.id == int(grab.x):
 					held = lab.node_by_id(l.a)
 					mode = "wire"
+					pulled = true
+					remember("link taken off")
 					lab.unlink(l.id)
 					return
 		"tray":
@@ -609,6 +672,33 @@ func _release(p: Vector2) -> void:
 				var l = wire_at(p)
 				picked = l.id if l and picked != l.id else null
 				chosen = null
+				group = {}
+		"lasso":
+			var r := Rect2(grab, Vector2.ZERO).expand(world(p))
+			group = {}
+			for n in lab.nodes:
+				if r.intersects(Rect2(n.pos, CARD)) and moved:
+					group[n.id] = n.pos
+			if not group.is_empty():
+				say("Drag any of them to move all %d." % group.size() if group.size() > 1 else "Just one card. Drag it.", TEXT)
+				_buzz()
+		"group":
+			if not moved:
+				group = {}
+				_choose(held)
+			elif p.y >= low():
+				_put_back()
+			else:
+				var by: Vector2 = held.pos - held_from
+				for id in group:
+					lab.node_by_id(id).pos = group[id]
+				var to: Vector2 = lab.group_spot(group, by)
+				if to != Vector2.ZERO:
+					remember("cards moved")
+					for id in group:
+						lab.node_by_id(id).pos = group[id] + to
+				lab.moved()
+				_buzz()
 		"card":
 			if not moved:
 				_choose(held)
@@ -618,13 +708,18 @@ func _release(p: Vector2) -> void:
 				if Lab.is_hall(held.kind):
 					say("The Town Hall stays.", TEXT)
 				else:
+					remember("%s sold" % CARDS[held.kind].name)
 					say("Sold for %s coins%s." % [fmt(lab.sell(held)), " and goods" if not held.goods.is_empty() else ""], GOLD)
 			elif p.y >= low():
 				held.pos = held_from
 				lab.moved()
 			else:
 				var was: int = lab.row(held).size() if held.pos == held_from else 1
-				held.pos = free_spot(held.pos, held)
+				var spot := free_spot(held.pos, held)
+				if spot != held_from:
+					held.pos = held_from
+					remember("%s moved" % CARDS[held.kind].name)
+				held.pos = spot
 				_buzz()
 				lab.moved()
 				if held.pos != held_from:
@@ -642,6 +737,8 @@ func _release(p: Vector2) -> void:
 					if no != "":
 						say(no, BAD)
 					else:
+						if not pulled:
+							remember("link made")
 						lab.link(held, to)
 						_buzz()
 		"pull":
@@ -656,11 +753,14 @@ func _release(p: Vector2) -> void:
 				tray_tip = "" if tray_tip == tray_kind(p) else tray_kind(p)
 		"new":
 			if p.y < low():
+				remember("%s built" % CARDS[held_kind].name)
 				var fresh = lab.buy(held_kind, free_spot(world(p) - CARD * Vector2(0.5, 0.75), null, held_kind))
 				if fresh != null:
 					tray_tip = ""
 					_buzz()
 					_told_strap(fresh, 1)
+				else:
+					past.pop_back()
 	held = null
 
 

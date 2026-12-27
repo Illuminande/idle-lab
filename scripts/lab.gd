@@ -30,6 +30,8 @@ const WAIT_EARLY := 2.0
 const WAIT_LATE := 1.05
 const WALL := 8              # the size where it turns
 const NEW_GOODS := 0.25      # a new card's goods, as a share of what its coins stand for
+const THRIFT := 0.1         # what a card takes less of at sizes 10, 20 and 30
+static var _thrifty := {}
 const HOLDS := 200.0         # of each good, in a size 1 Import
 ## Seconds an upgrade takes to build, by size. The last one goes for every size after.
 ## This is the wall: start all you can, and come back when they are done.
@@ -78,6 +80,7 @@ const GRID := 30.0
 
 var nodes: Array = []    # {id, kind, pos, tier, made, left, paid}. left: seconds until an upgrade is built
 var links: Array = []    # {id, a, b}
+var queue: Array = []    # ids of cards to upgrade as soon as the goods are there, first come first served
 var stock := {}          # good -> how many are in storage
 var hall := 1            # the Town Hall's level
 var hall_work := 0.0     # seconds of full supply towards the next
@@ -152,7 +155,22 @@ static func is_hall(kind: String) -> bool:
 
 ## What one run of this card takes. For the Town Hall that is a second's worth.
 func takes(n: Dictionary) -> Dictionary:
-	return hall_takes() if is_hall(n.kind) else CARDS[n.kind]["in"]
+	if is_hall(n.kind):
+		return hall_takes()
+	var less := thrift(_low(n)) if not CARDS[n.kind]["in"].is_empty() else 0
+	if less == 0:
+		return CARDS[n.kind]["in"]
+	var key: String = n.kind + str(less)
+	if not _thrifty.has(key):
+		_thrifty[key] = {}
+		for g in CARDS[n.kind]["in"]:
+			_thrifty[key][g] = CARDS[n.kind]["in"][g] * (1.0 - THRIFT * less)
+	return _thrifty[key]
+
+
+## Big cards waste less: how many times THRIFT this size saves on what it takes.
+static func thrift(size: int) -> int:
+	return clampi(size / 10, 0, 3)
 
 
 func hall_takes() -> Dictionary:
@@ -330,6 +348,62 @@ func can_grow(n: Dictionary) -> bool:
 
 
 ## The one in its row that takes longest to build, or null.
+## The rows that could be upgraded right now, cheapest first.
+func ready_up() -> Array:
+	var out := nodes.filter(func(n): return row(n)[0].id == n.id and can_grow(n) and building(n) == null and has_goods(up_cost(n)))
+	var costs := {}
+	for n in out:
+		var need := up_cost(n)
+		costs[n.id] = need.keys().reduce(func(sum, g): return sum + need[g] * ITEMS[g][1], 0.0)
+	out.sort_custom(func(a, b): return costs[a.id] < costs[b.id])
+	return out
+
+
+func upgrade_all() -> int:
+	return ready_up().filter(func(n): return upgrade(n)).size()
+
+
+func queued(n: Dictionary) -> bool:
+	return queue.any(func(id): return strapped(id, n.id))
+
+
+## Puts a card's next upgrade in the queue, or takes it out again.
+func enqueue(n: Dictionary) -> void:
+	if queued(n):
+		queue = queue.filter(func(id): return not strapped(id, n.id))
+	elif not is_hall(n.kind) and not is_export(n.kind):
+		queue.append(n.id)
+
+
+## What each queued upgrade waits for. The ones ahead have first call on the goods.
+func _queue_needs() -> Array:
+	var out := []
+	var kept := {}
+	for id in queue:
+		var n = _by_id.get(id)
+		if n == null or not can_grow(n) or building(n) != null:
+			continue
+		var need := up_cost(n)
+		if need.values().any(func(v): return v > holds() + 0.001):
+			continue   # it needs more room first, and doesn't hold up the others
+		for g in need:
+			kept[g] = kept.get(g, 0.0) + need[g]
+		var all := {}
+		for g in need:
+			all[g] = kept[g]
+		out.append([n, all])
+	return out
+
+
+func _run_queue() -> void:
+	queue = queue.filter(func(id): return _by_id.has(id))
+	for e in _queue_needs():
+		if has_goods(e[1]) and upgrade(e[0]):
+			queue = queue.filter(func(id): return not strapped(id, e[0].id))
+			_run_queue()
+			return
+
+
 func building(n: Dictionary):
 	var best = null
 	for m in row(n):
@@ -1397,6 +1471,24 @@ func culprit(n: Dictionary) -> Dictionary:
 	return c
 
 
+## The card that holds back the most others, and how many: [card, how many], or nothing.
+func slowest() -> Array:
+	if dirty:
+		solve()
+	var many := {}
+	for n in nodes:
+		if row(n)[0].id != n.id or not flags.has(n.id) or flags[n.id][0] != "in" or is_hall(n.kind) or not has_input(n, flags[n.id][2]):
+			continue
+		var c := culprit(n)
+		if not flags.has(c.id) and not strapped(c.id, n.id):
+			var head: int = row(c)[0].id
+			many[head] = many.get(head, 0) + 1
+	if many.is_empty():
+		return []
+	var most: int = many.keys().reduce(func(a, b): return b if many[b] > many[a] else a)
+	return [_by_id[most], many[most]]
+
+
 ## What a card is up to, in plain words.
 func state(n: Dictionary) -> String:
 	if dirty:
@@ -1498,6 +1590,8 @@ func step(dt: float) -> void:
 				dirty = true
 		if (stock[g] >= most - 0.001) != (was >= most - 0.001) or (stock[g] <= 0.001) != (was <= 0.001):
 			dirty = true   # full or empty now: goods run differently
+	if not queue.is_empty():
+		_run_queue()
 	_check_hall()
 	_check_ship()
 	_look_in_bags(dt)
@@ -1565,6 +1659,10 @@ func next_change() -> float:
 		for mark in _floors.get(g, {}):
 			if absf(gain) > 1e-9 and _side_of(g, mark) != 0 and (mark - have) / gain > 0.0:
 				t = minf(t, (mark - have) / gain)
+	for e in _queue_needs() if not queue.is_empty() else []:
+		var w := wait_for(e[1])
+		if w > 0.01:
+			t = minf(t, w)
 	for n in nodes:
 		if is_hall(n.kind) and run.get(n.id, 0.0) > 0.0:
 			t = minf(t, (hall_time() - hall_work) / run[n.id])
@@ -1648,7 +1746,7 @@ func tidy() -> void:
 func to_dict() -> Dictionary:
 	var ns := nodes.map(func(n): return {"id": n.id, "kind": n.kind, "x": n.pos.x, "y": n.pos.y, "tier": n.tier, "made": n.made, "left": n.left, "to": n.get("to", 0), "paid": n.paid, "goods": n.goods, "good": n.get("good", ""), "keep": n.get("keep", 0.0)})
 	return {"v": 15, "nodes": ns, "links": links.duplicate(true), "stock": stock.duplicate(), "hall": hall, "hall_work": hall_work, "hall_on": hall_on, "broke": broke, "relics": relics.keys(),
-		"credits": credits, "played": played, "guide": guide, "next_id": _next}
+		"credits": credits, "played": played, "guide": guide, "next_id": _next, "queue": queue.duplicate()}
 
 
 func from_dict(d: Dictionary) -> void:
@@ -1706,6 +1804,7 @@ func from_dict(d: Dictionary) -> void:
 		_by_id[m.id] = m
 		_next = maxi(_next, m.id + 1)
 	_next = maxi(_next, int(d.get("next_id", 1)))
+	queue = d.get("queue", []).map(func(id): return int(id)).filter(func(id): return _by_id.has(id))
 	for l in d.get("links", []):
 		_next = maxi(_next, int(l.id) + 1)
 	for l in d.get("links", []):
@@ -1806,6 +1905,21 @@ func _split_store(l: Dictionary, d: Dictionary) -> void:
 
 
 ## The nearest spot on the grid where a card fits.
+## Where these cards can go together, as close to `by` from where they are (id -> place) as they fit.
+func group_spot(from: Dictionary, by: Vector2) -> Vector2:
+	var rest := nodes.filter(func(n): return not from.has(n.id))
+	var off := by.snapped(Vector2(GRID, GRID))
+	for ring in 60:
+		for x in range(-ring, ring + 1):
+			for y in range(-ring, ring + 1):
+				if maxi(absi(x), absi(y)) != ring:
+					continue
+				var to := off + Vector2(x, y) * GRID
+				if not from.values().any(func(p): return rest.any(func(n): return absf(n.pos.x - p.x - to.x) < SIZE.x + GRID * 0.5 and absf(n.pos.y - p.y - to.y) < SIZE.y + GRID * 0.5)):
+					return to
+	return Vector2.ZERO
+
+
 func free_spot(near: Vector2, skip = null) -> Vector2:
 	var c := near.snapped(Vector2(GRID, GRID))
 	for ring in 60:
