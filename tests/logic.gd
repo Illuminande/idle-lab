@@ -70,7 +70,7 @@ func _init() -> void:
 	print("INFO tools ", b.run[smith.id], " iron ", b.run[smelt.id], " kiln ", b.run[kiln.id], " wood ", b.run[wood.id], " | ", b.state(smith), " | ", b.state(iron))
 	check(b.run[smith.id] > 0.16 and b.run[smith.id] < 0.168, "shared logs split to suit the smithy")
 	check(near(b.run[smelt.id], b.run[smith.id]) and near(b.run[iron.id], b.run[smith.id]), "nobody makes more than is taken")
-	check(b.state(wood).contains("full speed") and b.state(iron).contains("doesn't need more") and b.state(smith).contains("upgrade the Forest"), "says what is holding it back")
+	check(b.state(wood).contains("full speed") and b.state(iron).contains("doesn't need more") and b.state(smith).contains("upgrade the Old Forest"), "says what is holding it back")
 	check(not b.flags.has(wood.id) and b.flags[iron.id][0] == "out" and b.flags[smelt.id][2] == "charcoal" and b.flags[kiln.id][2] == "logs", "labels follow the shortage back to the forest: %s" % [b.flags])
 	check(b.flags[smith.id][0] == "in", "a starved card says so: %s" % [b.flags[smith.id]])
 	wood.tier = 2
@@ -194,10 +194,10 @@ func _init() -> void:
 	lab.credits = 1000.0
 	var early = lab.buy("iron_mine", Vector2.ZERO)
 	check(early == null, "locked cards can't be bought")
-	var f = lab.buy("forest", Vector2(500, 0))
-	check(f != null and lab.credits == 970.0 and lab.cost("forest") == 30.0 and f.goods.is_empty(), "the first one takes only coins, and the next one costs as many")
-	var need := lab.goods_for("forest")
-	check(not need.is_empty() and lab.buy("forest", Vector2.ZERO) == null, "which takes goods too: %s" % [need])
+	var f = lab.buy("woods", Vector2(500, 0))
+	check(f != null and lab.credits == 970.0 and lab.cost("woods") == 30.0 and f.goods.is_empty(), "the first one takes only coins, and the next one costs as many")
+	var need := lab.goods_for("woods")
+	check(not need.is_empty() and lab.buy("woods", Vector2.ZERO) == null, "which takes goods too: %s" % [need])
 	check(not lab.upgrade(f), "no goods, no upgrade")
 	lab.stock = {"planks": 100.0, "copper": 100.0}
 	var price := lab.up_cost(f)
@@ -476,7 +476,7 @@ func _tangle(from: int, to: int) -> void:
 				var use: float = g.run[n.id] * g.takes(n)[i]
 				if absf(in_ - use) > 0.001 * maxf(use, 0.05):
 					check(false, "seed %d %s takes %.3f %s but uses %.3f" % [seed_, n.kind, in_, i, use])
-		for n in g.nodes.filter(func(x): return Lab.is_sorter(x.kind) and x.bag != "" and g.row(x)[0].id == x.id):
+		for n in g.nodes.filter(func(x): return Lab.is_mixed(x.kind) and g.row(x)[0].id == x.id):
 			var out := {}
 			for l in g.links.filter(func(x): return g.strapped(x.a, n.id)):
 				if l.has("g"):
@@ -486,10 +486,10 @@ func _tangle(from: int, to: int) -> void:
 			var bags: float = g.row(n).reduce(func(sum, m): return sum + g.run[m.id], 0.0)
 			for part in Lab.bag_parts(n):
 				if g.known(part) and absf(out.get(part, 0.0) + g.waste.get(n.id, {}).get(part, 0.0) - bags * Lab.bag_parts(n)[part]) > 0.003 * maxf(bags, 0.05):
-					check(false, "seed %d a Sorter's %s don't add up" % [seed_, part])
+					check(false, "seed %d a mixed bag's %s don't add up" % [seed_, part])
 		var moved := {}
 		for l in g.links:
-			if Lab.is_sorter(g.node_by_id(l.a).kind):   # one link brings several goods
+			if Lab.is_mixed(g.node_by_id(l.a).kind):   # one link brings several goods
 				for sg in g.sold.get(l.id, {}) if Lab.is_store(g.node_by_id(l.b).kind) else {}:
 					moved[sg] = moved.get(sg, 0.0) + g.sold[l.id][sg]
 				continue

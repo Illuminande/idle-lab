@@ -53,13 +53,11 @@ static func bags() -> Lab:
 	var saw: Dictionary = at.call("carpenter", 0, 1, 4)
 	var forge: Dictionary = at.call("smelter", 1, 1, 4)
 	var kiln: Dictionary = at.call("kiln", 2, 1, 3)
-	var fish: Dictionary = at.call("sorter", 3, 1, 1)
-	var rocks: Dictionary = at.call("sorter", 5, 1, 1)
 	var smoke: Dictionary = at.call("smokehouse", 3, 2, 3)
 	var store: Dictionary = at.call("store", 0, 2, 5)
 	var hall_: Dictionary = at.call("hall", 1, 2, 1)
 	var market: Dictionary = at.call("market", 3, 3, 4)
-	for w in [[forest, saw], [forest, kiln], [ore, forge], [saw, store], [forge, store], [net, fish], [fish, smoke], [kiln, smoke], [smoke, market], [deep, rocks], [rocks, store]]:
+	for w in [[forest, saw], [forest, kiln], [ore, forge], [saw, store], [forge, store], [net, smoke], [kiln, smoke], [smoke, market], [deep, store]]:
 		lab.link(w[0], w[1])
 	lab.credits = 300000.0
 	lab.stock = {"planks": 1500.0, "copper": 1500.0, "pot": 700.0, "iron": 600.0}

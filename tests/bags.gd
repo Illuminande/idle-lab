@@ -1,5 +1,5 @@
 extends SceneTree
-## Mixed bags and the Sorter.
+## Mixed bags.
 const Lab = preload("res://scripts/lab.gd")
 const Trial = preload("res://scripts/trial.gd")
 var fails := 0
@@ -26,12 +26,8 @@ func _init() -> void:
 	var g := Lab.new()
 	g.hall = 5
 	var net := put(g, "net")
-	var so := put(g, "sorter")
 	var store := put(g, "store", 10)
-	var pond := put(g, "pond")
-	check(g.cant_link(so, store) != "" and g.cant_link(pond, so).contains("mixed bag"), "a Sorter wants a bag first")
-	check(g.state(so).contains("Link a card that brings") and g.flags[so.id][1] == "no bags", "and says so")
-	check(g.link(net, so) != null and so.bag == "catch", "the bag sets what it splits")
+	check(g.state(net).contains("nowhere to go"), "it wants a link first")
 	var smoke := put(g, "smokehouse", 6)
 	var coal := put(g, "kiln", 9)
 	var wood := put(g, "forest", 12)
@@ -39,69 +35,48 @@ func _init() -> void:
 	g.link(wood, coal)
 	g.link(coal, smoke)
 	g.link(smoke, shop)
-	check(g.link(so, smoke) != null, "it links to a card that uses a part")
-	check(g.cant_link(so, put(g, "mill")).contains("doesn't use"), "but not to one that uses none")
+	check(g.link(net, smoke) != null, "it links to a card that uses a part")
+	check(g.cant_link(net, put(g, "mill")).contains("doesn't use"), "but not to one that uses none")
 	g.solve()
 	var v: float = g.run[net.id]
 	check(near(v, g.full[net.id]) and near(g.gets(smoke, "fish"), v * 0.5), "the fish get through")
-	check(near(g.wasted(so).crab, v * 0.3) and near(g.wasted(so).logs, v * 0.2) and g.state(so).contains("Losing"), "the rest is lost: %s" % g.state(so))
-	g.link(so, store)
+	check(near(g.wasted(net).crab, v * 0.3) and near(g.wasted(net).logs, v * 0.2) and g.state(net).contains("Losing"), "the rest is lost: %s" % g.state(net))
+	g.link(net, store)
 	g.solve()
-	check(near(g.into.crab, v * 0.3) and near(g.into.logs, v * 0.2) and g.into.get("fish", 0.0) < 1e-3 and g.wasted(so).is_empty(), "an Import takes what is left, cards first")
+	check(near(g.into.crab, v * 0.3) and near(g.into.logs, v * 0.2) and g.into.get("fish", 0.0) < 1e-3 and g.wasted(net).is_empty(), "an Import takes what is left, cards first")
 	g.stock.crab = g.holds()
 	g.solve()
-	check(near(g.wasted(so).crab, v * 0.3) and near(g.gets(smoke, "fish"), v * 0.5), "a full pile never stops the rest")
+	check(near(g.wasted(net).crab, v * 0.3) and near(g.gets(smoke, "fish"), v * 0.5), "a full pile never stops the rest")
 	g.stock.clear()
-	# two parts to one card, and stone from another bag
 	var deep := put(g, "deep_mine")
-	var so2 := put(g, "sorter")
-	check(g.cant_link(deep, so).contains("busy"), "one kind of bag each")
-	g.link(deep, so2)
 	var bake := put(g, "crab_bake")
-	g.link(so, bake)
-	g.link(so2, bake)
+	g.link(net, bake)
+	g.link(deep, bake)
 	var shop2 := put(g, "market", 12)
 	g.link(bake, shop2)
 	g.solve()
 	check(near(g.run[bake.id], minf(g.full[bake.id], v * 0.1)) and near(g.gets(bake, "crab"), g.run[bake.id] * 3) and near(g.gets(bake, "logs"), g.run[bake.id]) and near(g.gets(bake, "stone"), g.run[bake.id]), "one recipe fed from two bags: %.3f" % g.run[bake.id])
-	# forges
 	var f1 := put(g, "smelter", 4)
 	var f2 := put(g, "smelter", 4)
-	g.link(so2, f1)
-	g.link(so2, f2)
+	g.link(deep, f1)
+	g.link(deep, f2)
 	check(g.ore_of(f1) == "copper_ore" and g.ore_of(f2) == "iron_ore", "each Forge gets an ore of its own")
 	g.link(coal, f2)
 	g.link(f1, store)
 	g.link(f2, store)
 	g.solve()
 	check(g.run[f1.id] > 0.0 and g.run[f2.id] > 0.0, "and both work")
-	for l in g.links:
-		if l.a == so2.id and l.has("all") == false:
-			check(near(g.carry[l.id], g.run[so2.id] * (0.5 if l.g == "copper_ore" else 0.3)), "all of the %s" % l.g)
-	# nothing from nothing
-	for n in [so, so2]:
+	for n in [net, deep]:
 		var parts: Dictionary = Lab.bag_parts(n)
 		var out := {}
 		for w in g.links.filter(func(l): return l.a == n.id):
 			for x in g.sold.get(w.id, {w.get("g", ""): g.carry[w.id]}):
 				out[x] = out.get(x, 0.0) + g.sold.get(w.id, {}).get(x, g.carry[w.id])
 		check(parts.keys().all(func(x): return near(out.get(x, 0.0) + g.wasted(n).get(x, 0.0), g.run[n.id] * parts[x])), "what goes in comes out or is lost: %s" % out)
-	# straps
-	var twin := g.add("sorter", so.pos + Vector2(150, 0))
+	var twin := g.add("net", net.pos + Vector2(150, 0))
 	g.moved()
 	g.solve()
-	check(g.row(so).size() == 2 and twin.bag == "catch", "a new Sorter beside one joins it")
-	twin.pos = so2.pos + Vector2(150, 0)
-	g.moved()
-	g.solve()
-	check(g.row(so2).size() == 1, "Sorters of different bags aren't strapped")
-	# storage
-	g.link(net, store)
-	g.stock.catch = 500.0
-	var ex := put(g, "export")
-	var so3 := put(g, "sorter")
-	check(g.link(ex, so3) != null and ex.good == "catch" and so3.bag == "catch", "bags come out of storage too")
-	# rare finds
+	check(g.row(net).size() == 2 and g.run[twin.id] > 0.0, "a copy beside it shares its links")
 	g.rng.seed = 4
 	g.advance(3600.0 * 24, 300.0)
 	var finds: Array = g.events.filter(func(e): return e.k == "rare")
@@ -109,16 +84,31 @@ func _init() -> void:
 	for e in finds:
 		worth += e.many * Lab.ITEMS[e.good][1]
 	check(finds.size() > 3 and g.stock.get("pearl", 0.0) >= 1.0, "a day brings some rare finds: %d, worth %d" % [finds.size(), worth])
-	# saves
 	var h := Lab.new()
 	h.from_dict(JSON.parse_string(JSON.stringify(g.to_dict())))
 	g.solve()
 	h.solve()
-	check(h.links.size() == g.links.size() and near(h.rate, g.rate) and h.node_by_id(so.id).bag == "catch", "a save keeps it all")
-	g.sell(so)
-	g.solve()
-	check(not g.links.any(func(l): return so.id in [l.a, l.b]), "a sold Sorter takes its links along")
+	check(h.links.size() == g.links.size() and near(h.rate, g.rate), "a save keeps it all")
 	g.tidy()
+	# a board from 3.8, with Sorters
+	var o := {"v": 13, "hall": 6, "guide": -1, "credits": 100.0, "stock": {"catch": 100.0, "planks": 5.0}, "next_id": 20, "nodes": [], "links": []}
+	var ks := ["net", "sorter", "sorter", "smokehouse", "store", "deep_mine", "sorter", "smelter", "iron_smelter", "market", "export", "sorter"]
+	for i in ks.size():
+		o.nodes.append({"id": i + 1, "kind": ks[i], "x": i * 450 if i != 2 else 600, "y": 0, "tier": 4, "paid": 1500.0, "goods": {"planks": 10.0} if ks[i] == "sorter" else {}, "bag": {1: "catch", 2: "catch", 6: "mixed_ore"}.get(i, "") if ks[i] == "sorter" else "", "good": "catch" if ks[i] == "export" else ""})
+	for w in [[1, 2, ""], [3, 4, "all"], [2, 5, "all"], [6, 7, ""], [7, 8, "copper_ore"], [7, 9, "iron_ore"], [7, 5, "all"], [6, 10, ""], [8, 5, ""], [11, 12, "catch"]]:
+		var l := {"id": o.links.size() + 1, "a": w[0], "b": w[1]}
+		if w[2] == "all":
+			l.all = true
+		elif w[2] != "":
+			l.g = w[2]
+		o.links.append(l)
+	var u := Lab.new()
+	u.from_dict(JSON.parse_string(JSON.stringify(o)))
+	u.solve()
+	var has := func(a, b): return u.links.any(func(l): return l.a == a and l.b == b)
+	check(u.nodes.size() == 8 and u.links.size() == 7 and has.call(1, 4) and has.call(1, 5) and has.call(6, 8) and has.call(6, 9) and has.call(6, 5) and has.call(6, 10) and has.call(8, 5), "Sorters turn into straight links: %s" % [u.links])
+	check(u.credits == 6100.0 and u.stock.planks == 45.0 and u.stock.fish == 50.0 and not u.stock.has("catch"), "and give back what they took")
+	check(u.ore_of(u.node_by_id(8)) == "copper_ore" and u.ore_of(u.node_by_id(9)) == "iron_ore" and u.gets(u.node_by_id(4), "fish") >= 0.0, "each Forge keeps its ore")
 	# every good that comes out of a bag has two uses, and everything can be made in time
 	var used := {}
 	var made := {}
@@ -156,13 +146,12 @@ func _init() -> void:
 	var e := Lab.new()
 	e.start()
 	var by := func(k): return e.nodes.filter(func(n): return n.kind == k)[0]
-	e.link(by.call("deep_mine"), by.call("sorter"))
-	e.link(by.call("sorter"), by.call("smelter"))
-	e.link(by.call("sorter"), by.call("market"))
-	e.link(by.call("sorter"), by.call("store"))
+	e.link(by.call("deep_mine"), by.call("smelter"))
+	e.link(by.call("deep_mine"), by.call("market"))
+	e.link(by.call("deep_mine"), by.call("store"))
 	e.link(by.call("smelter"), by.call("market"))
 	e.solve()
-	check(e.gets(by.call("smelter"), "copper_ore") > 0.0 and e.wasted(by.call("sorter")).is_empty() and e.into.get("stone", 0.0) == 0.0 and e.rate < 2.0, "a new game sorts out just the copper: %.2f coins a second" % e.rate)
+	check(e.gets(by.call("smelter"), "copper_ore") > 0.0 and e.wasted(by.call("deep_mine")).is_empty() and e.into.get("stone", 0.0) == 0.0 and e.rate < 2.0, "a new game sorts out just the copper: %.2f coins a second" % e.rate)
 	e.hall = 5
 	e.dirty = true
 	e.solve()
@@ -173,7 +162,7 @@ func _init() -> void:
 		check(e.buy(k, Vector2(900, 900)) == null and not Lab.opens(Lab.CARDS[k].hall).has(k), "%s isn't built any more" % k)
 	var mid := Lab.new()   # a tutorial that was under way
 	mid.from_dict({"v": 13, "guide": 3, "nodes": [], "links": []})
-	check(mid.guide == 4, "an old tutorial goes on where it was")
+	check(mid.guide == 3, "an old tutorial goes on where it was")
 	var was := Lab.new()
 	was.hall = 6
 	put(was, "copper_mine", 3)
@@ -187,10 +176,8 @@ func _init() -> void:
 	var s := Lab.new()
 	s.hall = 13
 	var ship := put(s, "trade_ship")
-	var sort := put(s, "sorter")
 	var bank := put(s, "store", 20)
-	s.link(ship, sort)
-	s.link(sort, bank)
+	s.link(ship, bank)
 	s.credits = 1.0e6
 	s.solve()
 	check(near(s.rate, -s.full[ship.id] * 2600.0), "cargo costs coins: %.0f a second" % s.rate)
@@ -199,9 +186,9 @@ func _init() -> void:
 	s.solve()
 	check(s.run[ship.id] == 0.0 and s.rate == 0.0 and s.state(ship).contains("coins") and s.flags[ship.id][1] == "no coins", "and says why: %s" % s.state(ship))
 	var tap := put(s, "dress")
-	s.link(sort, tap)
+	s.link(ship, tap)
 	s.solve()
-	check(s.flags[sort.id][0] == "in" and s.state(tap) != "", "a Sorter behind a waiting ship is short: %s" % [s.flags[sort.id]])
+	check(s.state(tap) != "" and s.state(ship).contains("coins"), "a card behind a waiting ship is fine")
 	var paid: float = s.stock.silk * 0.0 + (s.stock.silk + s.stock.tea + s.stock.spice) * 2600.0
 	check(absf(paid - 1.0e6) < 2.0e4, "it brought what was paid for: %.0f" % paid)
 	s.credits = s.ship_wants() + 1.0
@@ -210,7 +197,7 @@ func _init() -> void:
 	check(not s.broke and s.run[ship.id] > 0.0, "it sails again")
 	s.advance(86400.0 * 20)
 	var t := Trial.bags()
-	check(t.wasted(t.nodes[7]).has("crab") and t.nodes.all(func(n): return t.state(n) != ""), "the sample starts with something to solve")
+	check(t.wasted(t.nodes[2]).has("crab") and t.nodes.all(func(n): return t.state(n) != ""), "the sample starts with something to solve")
 	for n in t.nodes:
 		print("  ", n.kind, " ", snappedf(t.run.get(n.id, 0.0) * 60, 0.1), "/min ", t.flags.get(n.id, []), " ", t.state(n))
 	print("  coins a second ", t.rate)

@@ -16,10 +16,13 @@ const SKILLS := {
 const ITEMS := {
 	"catch": ["mixed catch", 0.5, "#7fa8b0"],
 	"mixed_ore": ["mixed ore", 0.5, "#a08c80"],
+	"woods": ["forest baskets", 0.5, "#8c9a68"],
 	"gravel": ["river gravel", 14.0, "#b8a888"],
 	"finds": ["forest finds", 300.0, "#7f9a5c"],
 	"cargo": ["foreign cargo", 2000.0, "#a87890"],
 	"rubble": ["crater rubble", 1300000.0, "#8f86b8"],
+	"berry": ["berries", 2.0, "#b0506c"],
+	"mushroom": ["mushrooms", 3.0, "#c89a78"],
 	"sand": ["sand", 45.0, "#e0c88a"],
 	"honey": ["honey", 1100.0, "#e8a838"],
 	"silk": ["silk", 5000.0, "#e0a8c8"],
@@ -101,6 +104,10 @@ const ITEMS := {
 	"coral": ["coral", 230000.0, "#f08c90"],
 	"smoked": ["smoked fish", 8.0, "#d8a468"],
 	"pie": ["fish pies", 9.0, "#e6c07a"],
+	"tart": ["berry pies", 11.0, "#c86a80"],
+	"jam": ["jam", 45.0, "#c0405c"],
+	"soup": ["mushroom soup", 24.0, "#c8a880"],
+	"toast": ["mushroom toast", 40.0, "#d0a060"],
 	"crab_bake": ["crab bakes", 110.0, "#e89a5c"],
 	"stew": ["spiced stew", 150000.0, "#d8683c"],
 	"chowder": ["chowder", 89.0, "#f0d8a8"],
@@ -114,11 +121,12 @@ const ITEMS := {
 	"starblade": ["starblades", 370000000.0, "#c9bdff"],
 }
 
-## Mixed bags: what part of one is which good. A Sorter splits them, and now and then finds
+## Mixed bags: what part of one is which good. Now and then there is also
 ## the rare good in one, at most this often (seconds). "relic" is a relic instead.
 const BAGS := {
 	"catch": {"parts": {"fish": 0.5, "crab": 0.3, "logs": 0.2}, "rare": "pearl", "every": 1800.0},
 	"mixed_ore": {"parts": {"copper_ore": 0.5, "iron_ore": 0.3, "stone": 0.2}, "rare": "gem", "every": 7200.0},
+	"woods": {"parts": {"logs": 0.7, "berry": 0.2, "mushroom": 0.1}, "rare": "honey", "every": 1800.0},
 	"gravel": {"parts": {"sand": 0.6, "clay": 0.4}, "rare": "gold_ore", "every": 1800.0},
 	"farm_bag": {"parts": {"milk": 0.5, "wool": 0.3, "leather": 0.2}},
 	"finds": {"parts": {"logs": 0.4, "herbs": 0.3, "honey": 0.3}, "rare": "amber", "every": 1800.0},
@@ -126,14 +134,14 @@ const BAGS := {
 	"rubble": {"parts": {"star_ore": 0.5, "marble": 0.3, "gem": 0.2}, "rare": "star", "every": 7200.0},
 }
 
-## Goods in the first bags that nothing uses yet: a Sorter leaves them out until this Town Hall level.
-const LATER := {"iron_ore": 4, "crab": 4, "stone": 5}
+## Goods in the first bags that nothing uses yet: they are left out until this Town Hall level.
+const LATER := {"berry": 2, "iron_ore": 4, "crab": 4, "mushroom": 4, "stone": 5}
 
-## Cards the Mine and the Fishing Net took over from. They stay on the board where they are, but no new ones are built.
-const RETIRED := ["copper_mine", "iron_mine", "pond"]
+## Cards the Mine, the Fishing Net and the Forest with baskets took over from. They stay on the board where they are, but no new ones are built.
+const RETIRED := ["copper_mine", "iron_mine", "pond", "forest"]
 
 ## Goods that only come out of bags, and the picture of each.
-const PICS := {"sand": "sand", "honey": "honey", "silk": "silk", "tea": "leaf", "spice": "spice", "amber": "amber", "milk": "milk", "wool": "wool"}
+const PICS := {"berry": "berry", "mushroom": "mushroom", "sand": "sand", "honey": "honey", "silk": "silk", "tea": "leaf", "spice": "spice", "amber": "amber", "milk": "milk", "wool": "wool"}
 
 ## One card makes one thing. "in" is what one of "out" takes; "rate" is how many a second
 ## at size 1. Markets have "pay" instead and take any good.
@@ -155,7 +163,8 @@ const CARDS := {
 	"star_mine": {"name": "Star Mine", "icon": "star", "skill": "mining", "lv": 82, "hall": 22, "cost": 23000000000.0, "mats": ["marble", "clock"], "rate": 0.5, "in": {}, "out": "star_ore"},
 	"crater": {"name": "Star Crater", "icon": "crater", "skill": "mining", "lv": 84, "hall": 22, "cost": 33000000000.0, "mats": ["marble", "clock"], "rate": 1.3, "in": {}, "out": "rubble"},
 	"monument": {"name": "Monuments", "icon": "monument", "skill": "mining", "lv": 91, "hall": 23, "cost": 120000000000.0, "mats": ["marble", "star"], "rate": 0.0625, "in": {"bust": 2, "gold": 2}, "out": "monument"},
-	"forest": {"name": "Forest", "icon": "coppice", "skill": "crafting", "lv": 1, "hall": 1, "cost": 30.0, "mats": ["planks", "copper"], "rate": 1.0, "in": {}, "out": "logs"},
+	"woods": {"name": "Forest", "icon": "coppice", "skill": "crafting", "lv": 1, "hall": 1, "cost": 30.0, "mats": ["planks", "copper"], "rate": 1.5, "in": {}, "out": "woods"},
+	"forest": {"name": "Old Forest", "icon": "coppice", "skill": "crafting", "lv": 1, "hall": 1, "cost": 30.0, "mats": ["planks", "copper"], "rate": 1.0, "in": {}, "out": "logs"},
 	"carpenter": {"name": "Carpenter", "icon": "carpenter", "skill": "crafting", "lv": 1, "hall": 1, "cost": 60.0, "mats": ["planks", "copper"], "rate": 1.0, "in": {"logs": 2}, "out": "planks"},
 	"kiln": {"name": "Charcoal", "icon": "kiln", "skill": "crafting", "lv": 4, "hall": 2, "cost": 120.0, "mats": ["planks", "copper"], "rate": 1.0, "in": {"logs": 2}, "out": "charcoal"},
 	"papermaker": {"name": "Papermaker", "icon": "scribe", "skill": "crafting", "lv": 14, "hall": 5, "cost": 13000.0, "mats": ["planks", "iron"], "rate": 0.5, "in": {"logs": 3}, "out": "paper"},
@@ -190,9 +199,13 @@ const CARDS := {
 	"starblade": {"name": "Starblades", "icon": "starblade", "skill": "forging", "lv": 94, "hall": 24, "cost": 210000000000.0, "mats": ["marble", "star"], "rate": 0.0625, "in": {"star": 1, "sword": 2}, "out": "starblade"},
 	"farm": {"name": "Farm", "icon": "field", "skill": "farming", "lv": 1, "hall": 1, "cost": 30.0, "mats": ["planks", "copper"], "rate": 1.0, "in": {}, "out": "wheat"},
 	"mill": {"name": "Mill", "icon": "mill", "skill": "farming", "lv": 1, "hall": 1, "cost": 60.0, "mats": ["planks", "copper"], "rate": 1.0, "in": {"wheat": 2}, "out": "flour"},
+	"tart": {"name": "Berry Pies", "icon": "tart", "skill": "farming", "lv": 5, "hall": 2, "cost": 230.0, "mats": ["planks", "copper"], "rate": 0.5, "in": {"berry": 2, "flour": 1}, "out": "tart"},
 	"bakery": {"name": "Bakery", "icon": "bakery", "skill": "farming", "lv": 8, "hall": 3, "cost": 710.0, "mats": ["planks", "copper"], "rate": 0.5, "in": {"flour": 1, "charcoal": 1}, "out": "bread"},
 	"flax_field": {"name": "Flax Field", "icon": "flower", "skill": "farming", "lv": 12, "hall": 4, "cost": 4300.0, "mats": ["planks", "pot"], "rate": 1.0, "in": {}, "out": "flax"},
+	"soup": {"name": "Mushroom Soup", "icon": "bowl", "skill": "farming", "lv": 13, "hall": 4, "cost": 7700.0, "mats": ["planks", "pot"], "rate": 0.25, "in": {"mushroom": 2, "pot": 1}, "out": "soup"},
 	"weaver": {"name": "Weaver", "icon": "loom", "skill": "farming", "lv": 16, "hall": 5, "cost": 36000.0, "mats": ["planks", "pot"], "rate": 0.5, "in": {"flax": 2}, "out": "cloth"},
+	"jam": {"name": "Jam", "icon": "jam", "skill": "farming", "lv": 17, "hall": 5, "cost": 59000.0, "mats": ["planks", "pot"], "rate": 0.25, "in": {"berry": 4, "pot": 1}, "out": "jam"},
+	"toast": {"name": "Mushroom Toast", "icon": "toast", "skill": "farming", "lv": 18, "hall": 6, "cost": 100000.0, "mats": ["planks", "cloth"], "rate": 0.25, "in": {"mushroom": 3, "bread": 1}, "out": "toast"},
 	"pasture": {"name": "Pasture", "icon": "pasture", "skill": "farming", "lv": 21, "hall": 6, "cost": 350000.0, "mats": ["stone", "cloth"], "rate": 0.5, "in": {"wheat": 4}, "out": "leather"},
 	"dairy": {"name": "Dairy", "icon": "cheese", "skill": "farming", "lv": 26, "hall": 8, "cost": 860000.0, "mats": ["stone", "barrel"], "rate": 0.5, "in": {"wheat": 4, "salt": 1}, "out": "cheese"},
 	"barnyard": {"name": "Barnyard", "icon": "barn", "skill": "farming", "lv": 29, "hall": 8, "cost": 1400000.0, "mats": ["stone", "barrel"], "rate": 1.0, "in": {"wheat": 4}, "out": "farm_bag"},
@@ -228,7 +241,6 @@ const CARDS := {
 	"coral_carver": {"name": "Coral Carver", "icon": "carving", "skill": "fishing", "lv": 72, "hall": 19, "cost": 3700000000.0, "mats": ["marble", "boat"], "rate": 0.125, "in": {"coral": 3, "tools": 2}, "out": "carving"},
 	"sea_banquet": {"name": "Sea Banquet", "icon": "platter", "skill": "fishing", "lv": 81, "hall": 21, "cost": 20000000000.0, "mats": ["marble", "carving"], "rate": 0.0625, "in": {"crab": 8, "chowder": 4, "wine": 1}, "out": "seafeast"},
 	"sea_shrine": {"name": "Sea Shrine", "icon": "shrine", "skill": "fishing", "lv": 92, "hall": 23, "cost": 150000000000.0, "mats": ["marble", "galleon"], "rate": 0.0625, "in": {"carving": 2, "necklace": 1}, "out": "shrine"},
-	"sorter": {"name": "Sorter", "icon": "sorter", "skill": "uploading", "lv": 1, "hall": 1, "cost": 20.0, "mats": ["planks", "copper"], "rate": 4.0, "in": {}, "out": ""},
 	"store": {"name": "Import", "icon": "crate", "skill": "uploading", "lv": 1, "hall": 1, "cost": 50.0, "mats": ["planks", "copper"], "rate": 1.0, "in": {}, "out": ""},
 	"export": {"name": "Export", "icon": "cart", "skill": "uploading", "lv": 1, "hall": 1, "cost": 50.0, "mats": [], "rate": 1.0, "in": {}, "out": ""},
 	"market": {"name": "Market", "icon": "uplink", "skill": "uploading", "lv": 1, "hall": 1, "cost": 60.0, "mats": ["planks", "copper"], "rate": 1.0, "in": {}, "out": "", "pay": 1.0, "worth": 10.0},
