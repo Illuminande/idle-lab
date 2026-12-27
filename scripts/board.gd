@@ -452,7 +452,7 @@ func arrows(pts: PackedVector2Array, from: float, gap: float, col: Color) -> voi
 
 ## The cards of the skill the tray is showing, in the order they open.
 func tray_kinds() -> Array:
-	return CARDS.keys().filter(func(k): return CARDS[k].skill == tray_skill and Lab.sold_as(k) == k and not Lab.is_hall(k))
+	return CARDS.keys().filter(func(k): return CARDS[k].skill == tray_skill and not k in Lab.Data.RETIRED and Lab.sold_as(k) == k and not Lab.is_hall(k))
 
 
 func tray_max() -> float:
@@ -645,7 +645,12 @@ func _release(p: Vector2) -> void:
 						lab.link(held, to)
 						_buzz()
 		"pull":
-			_choose(lab.node_by_id(lab.links.filter(func(l): return l.id == int(grab.x))[0].b))
+			var l = wire_at(p) if card_at(world(p)) == null else null
+			if l:   # a short link is all end: a tap on it is still a tap on the link
+				picked = l.id if picked != l.id else null
+				chosen = null
+			else:
+				_choose(lab.node_by_id(lab.links.filter(func(l): return l.id == int(grab.x))[0].b))
 		"tray":
 			if not moved and tray_kind(p) != "":
 				tray_tip = "" if tray_tip == tray_kind(p) else tray_kind(p)

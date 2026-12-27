@@ -20,7 +20,8 @@ const WAX := Color("#a8362a")
 const HONEY := Color("#7a5310")  # gold, for words on paper
 const SEA := Color("#365a86")
 const TABS := [["", "Cards", "cards"], ["goods", "Goods", "coffer"], ["menu", "Menu", "menu"]]
-const GUIDE := ["Drag from the bottom of the Copper Mine to the Forge.",
+const GUIDE := ["The Mine brings up mixed ore. Drag from the bottom of it to the Sorter.",
+	"Drag from the Sorter to the Forge. It picks out the copper ore.",
 	"Now from the bottom of the Forge to the Market. That brings in coins for new cards.",
 	"Drag a Forest up from the tray.",
 	"Then a Carpenter. Link the Forest to it.",
@@ -109,13 +110,13 @@ func save_game() -> void:
 		say("The game couldn't be saved. Is the phone full?", BAD, 5.0)
 
 
-const NEW_IN_13 := ["net", "deep_mine", "sorter", "crab_bake", "river_pan", "glassworks", "barnyard", "cloak", "wild_forest", "hourglass", "cake", "lantern",
+const NEW_IN_13 := ["net", "sorter", "crab_bake", "river_pan", "glassworks", "barnyard", "cloak", "wild_forest", "hourglass", "cake", "lantern",
 	"trade_ship", "milk_tea", "tapestry", "dress", "stew", "tea_party", "crater", "star_lamp"]
 
 
 ## A sample keeps its own board, apart from any older sample's.
 static func save_name() -> String:
-	return "bags.json" if OS.has_feature("trial") else "lab.json"
+	return "mixed.json" if OS.has_feature("trial") else "lab.json"
 
 
 func load_game() -> void:
@@ -123,7 +124,7 @@ func load_game() -> void:
 	var d: Dictionary = Save.read(save_dir + save_name())
 	if OS.has_feature("trial") and int(d.get("lab", {}).get("v", 10)) < 10:   # a sample starts fresh
 		d = {}
-	if d.is_empty() and OS.has_feature("trial"):
+	if d.is_empty() and OS.has_feature("sample"):
 		lab = Trial.bags()
 		notice = ["Mixed bags", "A Fishing Net and a Deep Mine bring up a few goods at once. A Sorter splits them.",
 			"Drag from a Sorter to any card that uses something in the bag. It works out which goods to send.",
@@ -250,6 +251,9 @@ func hall_opens(from: int, to: int) -> Array:
 		out.append({"cards": cards.slice(-10)})
 	if not ores.is_empty():
 		out.append("The Forge can now smelt %s." % listed(ores))
+	var parts := Lab.Data.LATER.keys().filter(func(g): return Lab.Data.LATER[g] > from - 1 and Lab.Data.LATER[g] <= to)
+	if not parts.is_empty():
+		out.append("Sorters now pick out %s too." % listed(parts.map(func(g): return ITEMS[g][0])))
 	return out
 
 
@@ -263,6 +267,9 @@ func hall_news(lv: int) -> Array:
 		out.append("New card%s: %s" % ["" if fresh.size() == 1 else "s", ", ".join(fresh)])
 	if not ores.is_empty():
 		out.append("The Forge can now smelt %s." % ", ".join(ores))
+	var parts := Lab.Data.LATER.keys().filter(func(g): return Lab.Data.LATER[g] == lv)
+	if not parts.is_empty():
+		out.append("Sorters now pick out %s too." % listed(parts.map(func(g): return ITEMS[g][0])))
 	return out
 
 
@@ -331,14 +338,15 @@ func _guide_on() -> void:
 	while lab.guide >= 0:
 		var done := false
 		match lab.guide:
-			0: done = wired("copper_mine", "smelter")
-			1: done = wired("smelter", "market")
-			2: done = first("forest") != null
-			3: done = wired("forest", "carpenter")
-			4: done = wired("smelter", "store") and wired("carpenter", "store")
-			5: done = lab.nodes.any(func(n): return n.tier > 1 or n.left > 0.0)
-			6: done = wired("smelter", "hall") and wired("carpenter", "hall")
-		if lab.guide == 2 and tray_skill == "mining":
+			0: done = wired("deep_mine", "sorter")
+			1: done = wired("sorter", "smelter")
+			2: done = wired("smelter", "market")
+			3: done = first("forest") != null
+			4: done = wired("forest", "carpenter")
+			5: done = wired("smelter", "store") and wired("carpenter", "store")
+			6: done = lab.nodes.any(func(n): return n.tier > 1 or n.left > 0.0)
+			7: done = wired("smelter", "hall") and wired("carpenter", "hall")
+		if lab.guide == 3 and tray_skill == "mining":
 			tray_skill = "crafting"
 		if not done:
 			return
@@ -640,6 +648,9 @@ func card_rows(kind: String, flag: Array, n: Dictionary, open_forge: bool) -> Ar
 		var lost := lab.wasted(n) if not n.is_empty() else {}
 		for g in Lab.bag_parts(n):
 			var all: float = lab.run.get(n.id, 0.0) * Lab.bag_parts(n)[g]
+			if not lab.known(g):   # nothing uses it yet
+				rows.append([g, "", "hall %d" % Lab.Data.LATER[g], DIM])
+				continue
 			rows.append([g, "", "%s/%s" % [fmt(roundf((all - lost[g]) * 60)), fmt(roundf(all * 60))] if lost.has(g) else "+%s" % fmt(roundf(all * 60)), BAD if lost.has(g) else TEXT])
 		if rows.is_empty():
 			rows.append(["", "splits mixed bags", "", DIM])
@@ -981,28 +992,28 @@ func _guide() -> void:
 	var a := Vector2.INF
 	var b := Vector2.INF
 	match lab.guide:
-		0, 1:
-			var x = first(["copper_mine", "smelter"][lab.guide])
-			var y = first(["smelter", "market"][lab.guide])
+		0, 1, 2:
+			var x = first(["deep_mine", "sorter", "smelter"][lab.guide])
+			var y = first(["sorter", "smelter", "market"][lab.guide])
 			if x and y:
 				a = screen(out_port(x) - Vector2(0, FOOT * 0.5))
 				b = screen(y.pos + CARD * 0.5)
 				draw_rect(Rect2(screen(x.pos + Vector2(0, CARD.y - FOOT)), Vector2(CARD.x, FOOT) * zoom).grow(4 + 2 * sin(clock * 5.0)), WAX, false, 4.0)
-		2, 3:
-			var kind: String = "forest" if lab.guide == 2 else "carpenter"
+		3, 4:
+			var kind: String = "forest" if lab.guide == 3 else "carpenter"
 			if first(kind) != null:
 				a = screen(out_port(first("forest")) - Vector2(0, FOOT * 0.5))
 				b = screen(first(kind).pos + CARD * 0.5)
 			elif lab.credits >= lab.cost(kind) and chosen == null and tray_skill == "crafting":
 				a = Vector2(16 + tray_kinds().find(kind) * (CARD.x + 12) - tray_x + CARD.x * 0.5, low() + TRAY_CARDS + 40)
 				b = Vector2(a.x, low() - 160)
-		4, 6:
-			var goal := "store" if lab.guide == 4 else "hall"
+		5, 7:
+			var goal := "store" if lab.guide == 5 else "hall"
 			for k in ["carpenter", "smelter"]:
 				if first(k) and first(goal) and not wired(k, goal):
 					a = screen(out_port(first(k)) - Vector2(0, FOOT * 0.5))
 					b = screen(first(goal).pos + CARD * 0.5)
-		5:
+		6:
 			if chosen == null:
 				for n in lab.nodes:
 					if lab.can_grow(n) and lab.building(n) == null and lab.has_goods(lab.up_cost(n)):

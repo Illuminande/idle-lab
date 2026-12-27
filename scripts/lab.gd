@@ -120,7 +120,8 @@ func _init() -> void:
 
 func start() -> void:
 	credits = 40.0
-	add("copper_mine", Vector2(0, 0))
+	add("deep_mine", Vector2(0, 0))
+	add("sorter", Vector2(180, 0))
 	add("smelter", Vector2(0, 270))
 	add("market", Vector2(0, 540))
 	add("store", Vector2(180, 540))
@@ -174,7 +175,12 @@ func hall_time() -> float:
 
 ## The cards a level opens.
 static func opens(lv: int) -> Array:
-	return CARDS.keys().filter(func(k): return CARDS[k].hall == lv)
+	return CARDS.keys().filter(func(k): return CARDS[k].hall == lv and not k in Data.RETIRED)
+
+
+## Whether a Sorter picks this good out of a bag by now.
+func known(good: String) -> bool:
+	return hall >= Data.LATER.get(good, 1)
 
 
 func open(kind: String) -> bool:
@@ -419,7 +425,7 @@ func wait_for(need: Dictionary, coins := 0.0) -> float:
 func buy(kind: String, pos: Vector2):
 	var c := cost(kind)
 	var need := goods_for(kind)
-	if not open(kind) or credits < c or not has_goods(need):
+	if not open(kind) or kind in Data.RETIRED or credits < c or not has_goods(need):
 		return null
 	credits -= c
 	_spend(need)
@@ -580,7 +586,7 @@ static func bag_parts(n: Dictionary) -> Dictionary:
 
 ## The goods from this Sorter a card can use. A Forge takes just the one ore.
 func parts_for(a: Dictionary, b: Dictionary) -> Array:
-	var all: Array = bag_parts(a).keys()
+	var all: Array = bag_parts(a).keys().filter(known)
 	if is_sink(b.kind):
 		return all
 	if not is_forge(b.kind):
@@ -667,7 +673,7 @@ func _look_in_bags(dt: float) -> void:
 			continue
 		var worth_ := 0.0   # coins a second of rare finds
 		for g in b.parts:
-			worth_ += run[n.id] * b.parts[g] * ITEMS[g][1] * RARE
+			worth_ += run[n.id] * b.parts[g] * ITEMS[g][1] * RARE if known(g) else 0.0
 		var every := maxf(b.every, ITEMS[b.rare][1] / worth_)
 		if rng.randf() < 1.0 - exp(-dt / every):
 			var many := floorf(every * worth_ / ITEMS[b.rare][1] + 0.001)
@@ -1139,7 +1145,7 @@ func solve() -> void:
 				var lost: float = sent * bag_parts(n)[g]
 				for w in split[i][g]:
 					lost -= flow[w]
-				if lost > sent * 0.002:
+				if lost > sent * 0.002 and known(g):
 					waste.get_or_add(n.id, {})[g] = lost
 		if n.kind == "pile":
 			off[n.good] = sent
@@ -1687,7 +1693,7 @@ func tidy() -> void:
 
 func to_dict() -> Dictionary:
 	var ns := nodes.map(func(n): return {"id": n.id, "kind": n.kind, "x": n.pos.x, "y": n.pos.y, "tier": n.tier, "made": n.made, "left": n.left, "to": n.get("to", 0), "paid": n.paid, "goods": n.goods, "good": n.get("good", ""), "keep": n.get("keep", 0.0), "bag": n.get("bag", "")})
-	return {"v": 13, "nodes": ns, "links": links.duplicate(true), "stock": stock.duplicate(), "hall": hall, "hall_work": hall_work, "hall_on": hall_on, "broke": broke, "relics": relics.keys(),
+	return {"v": 14, "nodes": ns, "links": links.duplicate(true), "stock": stock.duplicate(), "hall": hall, "hall_work": hall_work, "hall_on": hall_on, "broke": broke, "relics": relics.keys(),
 		"credits": credits, "played": played, "guide": guide, "next_id": _next}
 
 
@@ -1699,6 +1705,8 @@ func from_dict(d: Dictionary) -> void:
 	credits = float(d.get("credits", 0.0))
 	played = float(d.get("played", 0.0))
 	guide = int(d.get("guide", -1)) if v >= 10 else -1
+	if guide >= 0 and v < 14:   # the tutorial starts with the Sorter now, which these boards don't have
+		guide = maxi(guide, 1) + 1
 	hall = int(d.get("hall", 1))
 	hall_work = float(d.get("hall_work", 0.0))
 	hall_on = bool(d.get("hall_on", false))

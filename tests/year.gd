@@ -15,6 +15,8 @@ func _initialize() -> void:
 	lab.rng.seed = 1
 	lab.start()
 	for n in lab.nodes:
+		if Lab.is_sorter(n.kind):
+			n["for"] = "deep_mine"
 		n.pos = Vector2(0, 270 * Lab.CARDS.keys().find(n.kind))
 	lab.moved()
 	wire(lab)
@@ -81,7 +83,7 @@ func next_in(lab) -> float:
 		if lab.building(x) != null or not nc.is_empty():
 			least = minf(least, maxf(lab.building(x).left if lab.building(x) != null else 0.0, lab.wait_for(nc, 0.0 if lab.can_grow(x) else lab.cost(x.kind))))
 	for k in Lab.CARDS:
-		if not k in ["export", "sorter"] and lab.open(k) and one(lab, k) == null:
+		if not k in ["export", "sorter"] + Lab.Data.RETIRED and lab.open(k) and one(lab, k) == null:
 			least = minf(least, lab.wait_for(lab.goods_for(k), lab.cost(k)))
 	return least
 
@@ -152,13 +154,14 @@ func root(lab, n):
 
 func play(lab) -> void:
 	for k in Lab.CARDS:
-		if not k in ["export", "sorter"] and lab.open(k) and one(lab, k) == null and lab.buy(k, Vector2(0, 270 * Lab.CARDS.keys().find(k))) != null:
-			if Lab.BAGS.has(Lab.CARDS[k].out):
-				var so = lab.buy("sorter", Vector2(3000, 270 * Lab.CARDS.keys().find(k)))
-				if so != null:
-					so["for"] = k
+		if not k in ["export", "sorter"] + Lab.Data.RETIRED and lab.open(k) and one(lab, k) == null and lab.buy(k, Vector2(0, 270 * Lab.CARDS.keys().find(k))) != null:
 			wire(lab)
 			taps += 3
+		if Lab.BAGS.has(Lab.CARDS[k].out) and one(lab, k) != null and not lab.nodes.any(func(n): return n.get("for", "") == k):
+			var so = lab.buy("sorter", Vector2(3000, 270 * Lab.CARDS.keys().find(k)))
+			if so != null:
+				so["for"] = k
+				wire(lab)
 	for i in 60:
 		var did := false
 		var list := wanted(lab)

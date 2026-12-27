@@ -22,6 +22,13 @@ func export_to(lab, good: String, to: Dictionary, keep := 0.0) -> Dictionary:
 	return x
 
 
+## The board games began with before the Mine brought up mixed ore.
+func _plain(lab: Lab) -> void:
+	lab.credits = 40.0
+	for k in ["copper_mine", "smelter", "market", "store", "hall"]:
+		lab.add(k, Vector2(lab.nodes.size() * 300, 3000))
+
+
 ## With two numbers it only runs those tangled boards, so that they can go side by side. All of them: 0 30.
 func _init() -> void:
 	var part := OS.get_cmdline_user_args()
@@ -31,7 +38,7 @@ func _init() -> void:
 		quit(fails)
 		return
 	var lab := Lab.new()
-	lab.start()
+	_plain(lab)
 	var m: Dictionary = lab.nodes[0]
 	var s: Dictionary = lab.nodes[1]
 	var k: Dictionary = lab.nodes[2]
@@ -102,7 +109,7 @@ func _init() -> void:
 	check(near(p1.run[pm.id], 0.5) and p1.into.get("wheat", 0.0) < 0.001, "cards are served before the pile")
 	# the Town Hall
 	var th := Lab.new()
-	th.start()
+	_plain(th)
 	var ha: Dictionary = th.nodes[-1]
 	var tc: Dictionary = th.add("carpenter", Vector2.ZERO)
 	for x in [["forest", tc], ["copper_mine", th.nodes[1]]]:
@@ -478,7 +485,7 @@ func _tangle(from: int, to: int) -> void:
 					out[sg] = out.get(sg, 0.0) + g.sold[l.id][sg]
 			var bags: float = g.row(n).reduce(func(sum, m): return sum + g.run[m.id], 0.0)
 			for part in Lab.bag_parts(n):
-				if absf(out.get(part, 0.0) + g.waste.get(n.id, {}).get(part, 0.0) - bags * Lab.bag_parts(n)[part]) > 0.003 * maxf(bags, 0.05):
+				if g.known(part) and absf(out.get(part, 0.0) + g.waste.get(n.id, {}).get(part, 0.0) - bags * Lab.bag_parts(n)[part]) > 0.003 * maxf(bags, 0.05):
 					check(false, "seed %d a Sorter's %s don't add up" % [seed_, part])
 		var moved := {}
 		for l in g.links:
