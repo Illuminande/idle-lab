@@ -317,6 +317,52 @@ func run() -> void:
 	check(by != Vector2.ZERO and m.group.keys().all(func(id): return lab.node_by_id(id).pos - all[id] == by), "and they move together: %s" % by)
 	await shot("8e_group")
 	m.group = {}
+	# the library, the map and the king's gift
+	var keep := JSON.stringify(lab.to_dict())
+	lab.hall = 15
+	lab.dirty = true
+	for n in lab.nodes:
+		if n.kind == "store":
+			n.tier = 45
+	m.ready_t = 0.0
+	lab.stock = lab.study_cost("crops")
+	for x in lab.town_asks("oak"):
+		lab.stock[x] = lab.town_asks("oak")[x]
+	await shot("9a_tabs")
+	await press("tab", "menu")
+	await shot("9b_menu")
+	await press("tab", "library")
+	await press("study", "crops")
+	check(lab.study == "crops", "a tap begins a study")
+	await shot("9c_library")
+	await press("tab", "kingdom")
+	await press("town", "oak")
+	await shot("9d_map")
+	await press("send", "oak")
+	check(lab.towns.get("oak", 0) == 1, "and another sends goods to a town")
+	m.toast_t = 0.0
+	await shot("9e_sent")
+	await press("tab", "")
+	lab.gifts = 1
+	for i in 40:
+		await process_frame
+	check(m.asking == "gift", "the king's gift asks for a pick")
+	await shot("9f_gift")
+	await press("gift", "coins")
+	check(lab.gifts == 0 and m.notice.is_empty(), "and gives it")
+	m.stamped(mine.id)
+	mine.tier = 10
+	smelt.tier = 20
+	shop.tier = 30
+	m.said.clear()
+	for sky in [["day", 12, 6], ["night", 22, 6]]:
+		m.ground.look_up({"year": 2026, "month": 6, "day": 1, "hour": sky[1], "minute": 0})
+		m.ground.sky = "rain" if sky[0] == "day" else "leaves"
+		await shot("9g_%s" % sky[0])
+	m.ground.next_sky = 0.0
+	m.lab = m.Lab.new()
+	m.lab.from_dict(JSON.parse_string(keep))
+	lab = m.lab
 	m.save_game()
 	m.lab = Trial.board()
 	m.testing = true

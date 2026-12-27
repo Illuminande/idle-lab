@@ -45,6 +45,12 @@ func _initialize() -> void:
 			print("%7s  hall %d (%d%%)  cards %d  (most of one: %s)  sizes %d-%d, store %d | a visit: %.1f taps, %.1f min, next thing in %.1fh, empty %d of %d | %s" % [when(t), lab.hall, 100 * lab.hall_work / lab.hall_time() if lab.hall <= Lab.HALL.size() else 0, lab.nodes.size(), most_of(lab), lab.nodes.reduce(func(m, x): return mini(m, x.tier) if x.kind != "hall" else m, 99), lab.nodes.reduce(func(m, x): return maxi(m, x.tier), 0), one(lab, "store").tier, float(sum[1]) / sum[0], sum[2] / sum[0], sum[3] / sum[0], sum[4], sum[0], lab.state(one(lab, "hall"))])
 			sum = [0, 0, 0.0, 0.0, 0]
 		spare(lab)
+		for k in Lab.STUDIES:
+			lab.begin_study(k)
+		for k in Lab.TOWNS:
+			lab.supply(k)
+		while lab.gifts > 0:
+			lab.take_gift(["coins", "goods", "time"][lab.gifts % 3])
 		var gap: float = 86400.0 / visits if t > 7200.0 else 1800.0
 		lab.advance(gap)
 		t += gap
@@ -92,8 +98,17 @@ func when(t: float) -> String:
 
 func wire(lab) -> void:
 	lab.links.clear()
+	for g in ["sawdust", "bran"]:
+		if lab.nodes.any(func(m): return m.kind != "hall" and lab.takes(m).has(g)) and not lab.nodes.any(func(m): return Lab.is_export(m.kind) and m.good == g):
+			var x: Dictionary = lab.add("export", Vector2(-3000 - 300 * lab.nodes.size(), 0))
+			x.good = g
 	for n in lab.nodes:
 		if n.kind in ["hall"] or Lab.is_sink(n.kind):
+			continue
+		if Lab.is_export(n.kind):   # leftovers go back out to the cards that use them
+			for m in lab.nodes:
+				if lab.takes(m).has(n.good) and m.kind != "hall":
+					lab.link(n, m)
 			continue
 		if Lab.is_mixed(n.kind):
 			for m in lab.nodes:

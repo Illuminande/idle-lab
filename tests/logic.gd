@@ -132,6 +132,10 @@ func _init() -> void:
 			if Lab.CARDS[x].hall <= lv:
 				made_.append(Lab.CARDS[x].out)
 				made_.append_array(Lab.BAGS.get(Lab.CARDS[x].out, {}).get("parts", {}).keys())
+		for x in Lab.Data.LEFT:
+			for g in Lab.Data.LEFT[x]:
+				if lv >= Lab.Data.LATER[g] and not g in made_:
+					made_.append(g)
 		for g in Lab.HALL[lv - 1][1]:
 			if not g in made_:
 				check(false, "hall %d wants %s, which nothing makes yet" % [lv, g])
@@ -219,6 +223,7 @@ func _init() -> void:
 	check(w == 20.0 and lab.credits == c + 20.0 and lab.links.size() == 1, "a used one gives half, and its wires go")
 	# saves
 	b.relics["egg"] = true
+	b._fx.clear()
 	b.credits = 55.0
 	var r := Lab.new()
 	r.from_dict(JSON.parse_string(JSON.stringify(b.to_dict())))
@@ -499,7 +504,16 @@ func _tangle(from: int, to: int) -> void:
 				moved[l.g] = moved.get(l.g, 0.0) - g.carry[l.id]
 			for sg in g.sold.get(l.id, {}):   # sold from the pile at a Market
 				moved[sg] = moved.get(sg, 0.0) - g.sold[l.id][sg]
+		for n in g.nodes:   # what is left behind goes there by itself
+			for good in Lab.Data.LEFT.get(n.kind, {}):
+				if g.known(good):
+					moved[good] = moved.get(good, 0.0) + g.run[n.id] * Lab.Data.LEFT[n.kind][good]
 		for good in moved:
+			var left_: bool = good in ["sawdust", "bran"]
+			if left_ and (g.is_full(good) or absf(moved[good]) < 0.05):
+				moved[good] = minf(0.0, moved[good]) if g.is_full(good) else 0.0
+				if g.is_full(good) or absf(g.into.get(good, 0.0) - g.off.get(good, 0.0)) < 0.05:
+					continue
 			if not near(g.into.get(good, 0.0) - g.off.get(good, 0.0), moved[good]):
 				check(false, "seed %d the pile of %s doesn't add up" % [seed_, good])
 			if g.stock[good] == 0.0 and moved[good] < -0.001:

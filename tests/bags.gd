@@ -116,6 +116,8 @@ func _init() -> void:
 		var c: Dictionary = Lab.CARDS[k]
 		for i in c["in"].keys() + c.mats:
 			used.get_or_add(i, {})[k] = true
+		for p in Lab.Data.LEFT.get(k, {}):
+			made[p] = mini(made.get(p, 99), maxi(c.hall, Lab.Data.LATER.get(p, 1)))
 		if c.out != "":
 			made[c.out] = mini(made.get(c.out, 99), c.hall)
 			for p in Lab.BAGS.get(c.out, {}).get("parts", {}):

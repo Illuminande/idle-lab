@@ -17,6 +17,10 @@ func town() -> Lab:
 	return g
 
 
+func mineup(k: Lab) -> void:
+	k.nodes[0].left = 60.0
+
+
 func _init() -> void:
 	var g := town()
 	var by := func(k): return g.nodes.filter(func(n): return n.kind == k)[0]
@@ -100,5 +104,81 @@ func _init() -> void:
 	farm.pos += to
 	mill.pos += to
 	check(to != Vector2.ZERO and s.nodes.all(func(a): return s.nodes.all(func(b): return a == b or not Rect2(a.pos, Lab.SIZE).intersects(Rect2(b.pos, Lab.SIZE)))), "a group lands where nothing is: %s" % to)
+	# leftovers
+	for full in [false, true]:
+		var q := Lab.new()
+		q.hall = 8
+		var wood := q.add("forest", Vector2.ZERO)
+		var saw := q.add("carpenter", Vector2(300, 0))
+		var pay := q.add("market", Vector2(600, 0))
+		q.add("store", Vector2(900, 0))
+		for n in [wood, pay]:
+			n.tier = 12
+		saw.tier = 6
+		q.link(wood, saw)
+		q.link(saw, pay)
+		q.solve()
+		var makes: float = q.run[saw.id]
+		check(absf(q.into.get("sawdust", 0.0) - makes * 0.5) < 0.001, "a Carpenter leaves sawdust in storage")
+		if full:
+			q.stock.sawdust = q.holds()
+			q.dirty = true
+			q.solve()
+			check(q.run[saw.id] == makes, "and never stops for it")
+			q.stock.sawdust = 0.0
+			q.dirty = true
+			var x := q.add("export", Vector2(0, 600))
+			x.good = "all"
+			q.link(x, pay)
+			q.solve()
+			check(absf(q.sold[q.links[-1].id].get("sawdust", 0.0) - makes * 0.5) < 0.01, "it can be sold as it comes: %s" % [q.sold])
+			var steps := 0
+			for i in 20:
+				steps += 1 if q.next_change() < 1.0 else 0
+				q.advance(60.0)
+			check(steps < 3, "without endless small steps: %d" % steps)
+			var doll := q.add("doll", Vector2(300, 600))
+			var weaver := q.add("weaver", Vector2(0, 900))
+			var flax := q.add("flax_field", Vector2(0, 1200))
+			for n in [flax, weaver]:
+				n.tier = 5
+			q.link(flax, weaver)
+			q.link(weaver, doll)
+			q.link(doll, pay)
+			var y := q.add("export", Vector2(600, 600))
+			y.good = "sawdust"
+			check(q.link(y, doll) != null, "an Export sends sawdust to the Doll Maker")
+			q.solve()
+			check(q.run[doll.id] > 0.5 * q.full[doll.id], "which makes dolls of it: %.2f of %.2f" % [q.run[doll.id], q.full[doll.id]])
+	# library, towns, gifts
+	var k := town()
+	k.hall = 14
+	var st: Dictionary = k.nodes.filter(func(n): return n.kind == "store")[0]
+	st.tier = 40
+	check(not k.begin_study("crops"), "a study needs its goods")
+	k.stock = k.study_cost("crops")
+	var fast: float = k.speed("farm")
+	check(k.begin_study("crops") and not k.begin_study("axes"), "one study at a time")
+	k.away(k.study_time("crops") + 5.0)
+	check(k.studies.has("crops") and k.speed("farm") > fast * 1.09, "a study makes its cards faster")
+	k.stock = k.town_asks("oak")
+	check(k.can_send("oak") and k.supply("oak") and k.towns.oak == 1 and k.speed("carpenter") > k.speed("smelter"), "a supplied town helps: %s" % k.towns)
+	k.gifts = 3
+	var purse := k.credits
+	k.take_gift("coins")
+	mineup(k)
+	k.take_gift("time")
+	k.take_gift("goods")
+	check(k.credits > purse and k.gifts == 0, "three gifts picked")
+	k.begin_study("axes")
+	var k2 := Lab.new()
+	k2.from_dict(JSON.parse_string(JSON.stringify(k.to_dict())))
+	check(k2.towns == k.towns and k2.studies == k.studies and k2.speed("farm") == k.speed("farm"), "saves keep towns and studies")
+	for id in Lab.STUDIES:
+		check(k.study_cost(id).size() == 2 and k.study_cost(id).keys().all(func(x): return Lab.CARDS.values().any(func(c): return c.out == x and c.hall <= Lab.STUDIES[id][1])), "%s can be paid for: %s, %.1fh" % [id, k.study_cost(id), k.study_time(id) / 3600])
+	for id in Lab.TOWNS:
+		for lv in Lab.Data.TOWN_MAX:
+			k.towns[id] = lv
+			print("  ", id, " ", lv, " hall ", k.town_hall(id), " ", k.town_asks(id))
 	print("DONE fails=%d" % fails)
 	quit(fails)

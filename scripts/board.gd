@@ -71,6 +71,10 @@ var laid_for = null
 var laid := {}               # card id -> where it stood when the links were last laid
 
 
+func stamped(_id: int) -> void:
+	pass
+
+
 func act(_what: String, _arg = null) -> void:
 	pass
 
@@ -757,6 +761,7 @@ func _release(p: Vector2) -> void:
 				var fresh = lab.buy(held_kind, free_spot(world(p) - CARD * Vector2(0.5, 0.75), null, held_kind))
 				if fresh != null:
 					tray_tip = ""
+					stamped(fresh.id)
 					_buzz()
 					_told_strap(fresh, 1)
 				else:

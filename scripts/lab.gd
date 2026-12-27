@@ -10,6 +10,8 @@ const ITEMS := Data.ITEMS
 const SKILLS := Data.SKILLS
 const RELICS := Data.RELICS
 const BAGS := Data.BAGS
+const STUDIES := Data.STUDIES
+const TOWNS := Data.TOWNS
 const SHIP_READY := 600.0  # seconds of cargo to have coins for, before a ship without any sails again
 const RARE := 0.08          # what the rare finds are worth, next to all else in the bags
 
@@ -85,6 +87,11 @@ var stock := {}          # good -> how many are in storage
 var hall := 1            # the Town Hall's level
 var hall_work := 0.0     # seconds of full supply towards the next
 var relics := {}
+var studies := {}        # the ones that are done
+var study := ""          # the one under way
+var study_left := 0.0    # and the seconds it still takes
+var towns := {}          # town on the map -> its level
+var gifts := 0           # from the king, still to pick
 var credits := 0.0
 var played := 0.0
 var guide := 0           # step of the tutorial, -1 once over
@@ -256,6 +263,7 @@ func _grow_hall() -> void:
 	hall += 1
 	hall_on = false
 	hall_work = 0.0
+	gifts += 1 if hall >= 3 else 0
 	var fresh := []
 	var ores := []
 	for k in opens(hall):
@@ -270,21 +278,114 @@ func _grow_hall() -> void:
 
 
 func fx(key: String) -> float:
-	if _fx.is_empty() and not relics.is_empty():
+	if _fx.is_empty():
+		_fx[""] = 0.0
 		for r in relics:
 			_fx[RELICS[r][2]] = _fx.get(RELICS[r][2], 0.0) + RELICS[r][3]
+		for t in studies:
+			_fx[STUDIES[t][2]] = _fx.get(STUDIES[t][2], 0.0) + STUDIES[t][3]
+		for t in towns:
+			_fx[TOWNS[t][2]] = _fx.get(TOWNS[t][2], 0.0) + TOWNS[t][3] * towns[t]
 	return _fx.get(key, 0.0)
 
 
 static func relic_text(id: String) -> String:
-	var r: Array = RELICS[id]
-	var pct := "%d%%" % roundi(r[3] * 100)
-	match r[2]:
+	return fx_text(RELICS[id][2], RELICS[id][3])
+
+
+static func fx_text(key: String, much: float) -> String:
+	var pct := "%d%%" % roundi(much * 100)
+	match key:
 		"all": return "All cards run %s faster" % pct
 		"pay": return "Goods sell for %s more" % pct
 		"xp": return "Upgrades are built %s faster" % pct
 		"find": return "Relics turn up %s more often" % pct
-	return "%s runs %s faster" % [SKILLS[r[2].get_slice(":", 1)].name, pct]
+	return "%s runs %s faster" % [SKILLS[key.get_slice(":", 1)].name, pct]
+
+
+# ---------------- library, towns and the king ----------------
+
+## Two goods that Town Hall level took, and a part of how many. They are goods the player can make by then.
+func _ask(level: int, part: float, turn := 0) -> Dictionary:
+	var row_: Array = HALL[clampi(level, 2, HALL.size()) - 2]
+	var secs: float = row_[0] * 3600.0 * lerpf(1.0, HALL_SHORT, clampf((level - 7) / 8.0, 0.0, 1.0))
+	var ks: Array = row_[1].keys()
+	var out := {}
+	for i in mini(2, ks.size()):
+		var g: String = ks[(i + turn) % ks.size()]
+		out[g] = _neat(maxf(20.0, row_[1][g] / 60.0 * secs * part))
+	return out
+
+
+func study_cost(id: String) -> Dictionary:
+	return _ask(STUDIES[id][1], 0.08, STUDIES.keys().find(id))
+
+
+func study_time(id: String) -> float:
+	return clampf(HALL[STUDIES[id][1] - 2][0] * 3600.0 * 0.15, 900.0, 86400.0)
+
+
+func begin_study(id: String) -> bool:
+	if study != "" or studies.has(id) or hall < STUDIES[id][1] or not has_goods(study_cost(id)):
+		return false
+	_spend(study_cost(id))
+	study = id
+	study_left = study_time(id)
+	return true
+
+
+## What a town wants for its next level, and the Town Hall level by which that can be made.
+func town_asks(id: String) -> Dictionary:
+	return _ask(town_hall(id), 0.12, TOWNS.keys().find(id) + towns.get(id, 0))
+
+
+func town_hall(id: String) -> int:
+	return mini(TOWNS[id][1] + towns.get(id, 0), HALL.size())
+
+
+func can_send(id: String) -> bool:
+	return towns.get(id, 0) < Data.TOWN_MAX and hall >= town_hall(id) and has_goods(town_asks(id))
+
+
+func supply(id: String) -> bool:
+	if not can_send(id):
+		return false
+	_spend(town_asks(id))
+	towns[id] = towns.get(id, 0) + 1
+	_fx.clear()
+	dirty = true
+	return true
+
+
+## The king gives an hour of something, or more as levels take longer. All three are the same hours, so none is the wrong pick.
+func gift_time() -> float:
+	return clampf(hall_time() / 20.0, 1200.0, 28800.0) if hall <= HALL.size() else 28800.0
+
+
+func take_gift(what: String) -> void:
+	if gifts <= 0:
+		return
+	if dirty:
+		solve()
+	gifts -= 1
+	var secs := gift_time()
+	match what:
+		"coins":
+			credits += gift_coins()
+		"goods":
+			for g in into:
+				stock[g] = maxf(stock.get(g, 0.0), minf(stock.get(g, 0.0) + into[g] * secs, holds()))
+		"time":
+			for n in nodes:
+				if n.left > 0.0:
+					n.left = maxf(0.002, n.left - secs)
+			if study != "":
+				study_left = maxf(0.002, study_left - secs)
+	dirty = true
+
+
+func gift_coins() -> float:
+	return maxf(rate, 0.05 * hall) * gift_time()
 
 
 # ---------------- buying and selling ----------------
@@ -996,7 +1097,7 @@ func solve() -> void:
 			var gate := _gate_of(g, from.keep)
 			if from.keep > 0.0 and from.keep < 1.0:
 				_floors.get_or_add(g, {})[from.keep * holds()] = true
-			if l.has("all") and not to_hall and (gate == 3 or (gate == 2 and from.keep == 0.0 and not links.any(func(x): return is_store(_by_id[x.b].kind) and brings(x, g)))):
+			if l.has("all") and not to_hall and (gate == 3 or (gate == 2 and from.keep == 0.0 and not nodes.any(func(x): return Data.LEFT.get(x.kind, {}).has(g)) and not links.any(func(x): return is_store(_by_id[x.b].kind) and brings(x, g)))):
 				continue   # nothing to sell of this one
 			_wl.append({"l": l, "g": g, "pile": true})
 			_gate.append(3 if to_hall and waits else gate)
@@ -1073,7 +1174,9 @@ func solve() -> void:
 		lim.resize(need[i].size())
 		lim.fill(INF)
 		limit.append(lim)
+	var drop := {}      # good -> how many a second are left behind by other work
 	for k in ROUNDS:
+		drop.clear()
 		# early rounds ask for a little more than now, so a card's goods can grow together
 		var slack := 1.0 + 0.5 * maxf(0.0, 1.0 - k / (ROUNDS - 6.0))
 		for g in kept:   # a full pile only takes what goes out again
@@ -1114,7 +1217,7 @@ func solve() -> void:
 				continue
 			if order[i].kind == "pile":
 				var rest := PackedInt32Array()   # these only pass on what comes in and nobody else takes
-				var spare := 0.0
+				var spare: float = drop.get(order[i].good, 0.0)
 				for w in kept.get(order[i].good, []):
 					spare += flow[w]
 				for w in outs[i]:
@@ -1149,6 +1252,10 @@ func solve() -> void:
 						_share(can * bag_parts(order[i])[g], split[i][g], asks, flow, last)
 			elif not outs[i].is_empty():
 				_share(can, outs[i], asks, flow, last)
+				for g in Data.LEFT.get(order[i].kind, {}):
+					if known(g):
+						for w in outs[i]:
+							drop[g] = drop.get(g, 0.0) + flow[w] * Data.LEFT[order[i].kind][g]
 	# last, from the shops back: every wire carries just what its card uses
 	carry.clear()
 	_got.clear()
@@ -1196,6 +1303,9 @@ func solve() -> void:
 					sum += flow[w]
 				sent = minf(sent, sum / need[i][g])
 		run[n.id] = sent
+		for g in Data.LEFT.get(n.kind, {}):
+			if known(g):
+				into[g] = into.get(g, 0.0) + sent * Data.LEFT[n.kind][g]
 		for g in ins[i].size():
 			var sum := 0.0
 			for w in ins[i][g]:
@@ -1203,6 +1313,10 @@ func solve() -> void:
 			var trim: float = minf(1.0, sent * need[i][g] / sum) if sum > 0.0 else 0.0
 			for w in ins[i][g]:
 				flow[w] *= trim
+	for k in Data.LEFT:   # what is left behind and finds no room is gone
+		for g in Data.LEFT[k]:
+			if into.has(g) and is_full(g):
+				into[g] = minf(into[g], off.get(g, 0.0))
 	sold.clear()
 	for l in links:
 		carry[l.id] = 0.0
@@ -1590,6 +1704,14 @@ func step(dt: float) -> void:
 				dirty = true
 		if (stock[g] >= most - 0.001) != (was >= most - 0.001) or (stock[g] <= 0.001) != (was <= 0.001):
 			dirty = true   # full or empty now: goods run differently
+	if study != "":
+		study_left -= dt
+		if study_left <= 0.001:
+			studies[study] = true
+			events.append({"k": "study", "id": study})
+			study = ""
+			_fx.clear()
+			dirty = true
 	if not queue.is_empty():
 		_run_queue()
 	_check_hall()
@@ -1659,6 +1781,8 @@ func next_change() -> float:
 		for mark in _floors.get(g, {}):
 			if absf(gain) > 1e-9 and _side_of(g, mark) != 0 and (mark - have) / gain > 0.0:
 				t = minf(t, (mark - have) / gain)
+	if study != "":
+		t = minf(t, maxf(study_left, 0.002))
 	for e in _queue_needs() if not queue.is_empty() else []:
 		var w := wait_for(e[1])
 		if w > 0.01:
@@ -1745,8 +1869,9 @@ func tidy() -> void:
 
 func to_dict() -> Dictionary:
 	var ns := nodes.map(func(n): return {"id": n.id, "kind": n.kind, "x": n.pos.x, "y": n.pos.y, "tier": n.tier, "made": n.made, "left": n.left, "to": n.get("to", 0), "paid": n.paid, "goods": n.goods, "good": n.get("good", ""), "keep": n.get("keep", 0.0)})
-	return {"v": 15, "nodes": ns, "links": links.duplicate(true), "stock": stock.duplicate(), "hall": hall, "hall_work": hall_work, "hall_on": hall_on, "broke": broke, "relics": relics.keys(),
-		"credits": credits, "played": played, "guide": guide, "next_id": _next, "queue": queue.duplicate()}
+	return {"v": 16, "nodes": ns, "links": links.duplicate(true), "stock": stock.duplicate(), "hall": hall, "hall_work": hall_work, "hall_on": hall_on, "broke": broke, "relics": relics.keys(),
+		"credits": credits, "played": played, "guide": guide, "next_id": _next, "queue": queue.duplicate(),
+		"studies": studies.keys(), "study": study, "study_left": study_left, "towns": towns.duplicate(), "gifts": gifts}
 
 
 func from_dict(d: Dictionary) -> void:
@@ -1773,6 +1898,16 @@ func from_dict(d: Dictionary) -> void:
 	for r in d.get("relics", []):
 		if RELICS.has(r):
 			relics[r] = true
+	for t in d.get("studies", []):
+		if STUDIES.has(t):
+			studies[t] = true
+	study = str(d.get("study", "")) if STUDIES.has(str(d.get("study", ""))) else ""
+	study_left = float(d.get("study_left", 0.0))
+	for t in d.get("towns", {}):
+		if TOWNS.has(t):
+			towns[t] = clampi(int(d.towns[t]), 0, Data.TOWN_MAX)
+	gifts = int(d.get("gifts", 0))
+	_fx.clear()
 	var seen := {}
 	for n in d.get("nodes", []):   # cards grew taller in 9, so older boards spread out a little
 		var kind: String = n.kind
