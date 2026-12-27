@@ -127,8 +127,8 @@ func _init() -> void:
 			check(q.run[saw.id] == makes, "and never stops for it")
 			q.stock.sawdust = 0.0
 			q.dirty = true
-			var x := q.add("export", Vector2(0, 600))
-			x.good = "all"
+			var x: Dictionary = q.nodes.filter(func(n): return n.kind == "store")[0]
+			x.keep = 0.0
 			q.link(x, pay)
 			q.solve()
 			check(absf(q.sold[q.links[-1].id].get("sawdust", 0.0) - makes * 0.5) < 0.01, "it can be sold as it comes: %s" % [q.sold])
@@ -145,9 +145,7 @@ func _init() -> void:
 			q.link(flax, weaver)
 			q.link(weaver, doll)
 			q.link(doll, pay)
-			var y := q.add("export", Vector2(600, 600))
-			y.good = "sawdust"
-			check(q.link(y, doll) != null, "an Export sends sawdust to the Doll Maker")
+			check(q.link(x, doll) != null, "a Storehouse sends sawdust to the Doll Maker")
 			q.solve()
 			check(q.run[doll.id] > 0.5 * q.full[doll.id], "which makes dolls of it: %.2f of %.2f" % [q.run[doll.id], q.full[doll.id]])
 	# library, towns, gifts

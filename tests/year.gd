@@ -87,7 +87,7 @@ func next_in(lab) -> float:
 		if lab.building(x) != null or not nc.is_empty():
 			least = minf(least, maxf(lab.building(x).left if lab.building(x) != null else 0.0, lab.wait_for(nc, 0.0 if lab.can_grow(x) else lab.cost(x.kind))))
 	for k in Lab.CARDS:
-		if not k in ["export"] + Lab.Data.RETIRED and lab.open(k) and one(lab, k) == null:
+		if not k in Lab.Data.RETIRED and lab.open(k) and one(lab, k) == null:
 			least = minf(least, lab.wait_for(lab.goods_for(k), lab.cost(k)))
 	return least
 
@@ -98,17 +98,14 @@ func when(t: float) -> String:
 
 func wire(lab) -> void:
 	lab.links.clear()
-	for g in ["sawdust", "bran"]:
-		if lab.nodes.any(func(m): return m.kind != "hall" and lab.takes(m).has(g)) and not lab.nodes.any(func(m): return Lab.is_export(m.kind) and m.good == g):
-			var x: Dictionary = lab.add("export", Vector2(-3000 - 300 * lab.nodes.size(), 0))
-			x.good = g
+	var later := []
 	for n in lab.nodes:
-		if n.kind in ["hall"] or Lab.is_sink(n.kind):
-			continue
-		if Lab.is_export(n.kind):   # leftovers go back out to the cards that use them
+		if Lab.is_store(n.kind):   # leftovers go back out to the cards that use them
 			for m in lab.nodes:
-				if lab.takes(m).has(n.good) and m.kind != "hall":
-					lab.link(n, m)
+				if not Lab.is_sink(m.kind) and m.kind != "hall" and ["sawdust", "bran"].any(func(g): return lab.takes(m).has(g)):
+					later.append([n, m])
+			continue
+		if n.kind == "hall" or Lab.is_sink(n.kind):
 			continue
 		if Lab.is_mixed(n.kind):
 			for m in lab.nodes:
@@ -118,6 +115,9 @@ func wire(lab) -> void:
 		for m in lab.nodes:
 			if Lab.is_sink(m.kind) or lab.takes(m).has(Lab.CARDS[n.kind].out):   # each Forge stays on its ore
 				lab.link(n, m)
+	lab.dirty = true
+	for x in later:   # what no card brings
+		lab.link(x[0], x[1])
 	lab.dirty = true
 
 
@@ -163,7 +163,7 @@ func root(lab, n):
 
 func play(lab) -> void:
 	for k in Lab.CARDS:
-		if not k in ["export"] + Lab.Data.RETIRED and lab.open(k) and one(lab, k) == null and lab.buy(k, Vector2(0, 270 * Lab.CARDS.keys().find(k))) != null:
+		if not k in Lab.Data.RETIRED and lab.open(k) and one(lab, k) == null and lab.buy(k, Vector2(0, 270 * Lab.CARDS.keys().find(k))) != null:
 			wire(lab)
 			taps += 3
 	for i in 60:

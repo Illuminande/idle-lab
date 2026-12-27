@@ -26,7 +26,7 @@ static func board() -> Lab:
 	var more: Dictionary = lab.add("store", Vector2.ZERO)   # a second one adds room to the same pile
 	more.tier = 2
 	lab.link(made.mason, more)
-	lab.link(lab.add("export", Vector2.ZERO), made.market)   # sells what doesn't fit
+	lab.link(made.store, made.market)   # sells what doesn't fit
 	lab.stock = {"planks": 2400.0, "copper": 1900.0, "stone": 2100.0, "iron": 640.0, "bread": 380.0, "tools": 150.0}
 	for r in ["nail", "acorn", "prism"]:
 		lab.relics[r] = true

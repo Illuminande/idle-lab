@@ -42,12 +42,12 @@ func _init() -> void:
 	print("PASS" if hit == 0 and again.nodes[7].pos == b.nodes[7].pos else "FAIL", " taller cards don't overlap on an older board: ", hit)
 	if hit > 0 or again.nodes[7].pos != b.nodes[7].pos:
 		fails += 1
-	# 3.3.0: links out of a Storehouse start at Exports now
+	# 3.3.0: links out of a Storehouse
 	var d33: Dictionary = JSON.parse_string(FileAccess.get_file_as_string("res://tests/save_v10.json"))
 	var n33 := Lab.new()
 	n33.from_dict(d33)
 	n33.solve()
-	print("INFO ", n33.nodes.filter(func(n): return Lab.is_export(n.kind)).map(func(n): return [n.good, n.keep, n33.links.filter(func(l): return l.a == n.id).map(func(l): return n33.node_by_id(l.b).kind)]))
+	print("INFO ", n33.nodes.filter(func(n): return Lab.is_store(n.kind)).map(func(n): return [n.good, n.keep, n33.links.filter(func(l): return l.a == n.id).map(func(l): return n33.node_by_id(l.b).kind)]))
 	check(absf(n33.rate - d33.was_rate) < 0.01 * d33.was_rate, "save_v10: earns what it did, %.2f and %.2f" % [d33.was_rate, n33.rate])
 	check(Lab.ITEMS.keys().all(func(g): return g in ["sawdust", "bran"] or absf(n33.into.get(g, 0.0) - n33.off.get(g, 0.0) - d33.was_gain.get(g, 0.0)) < 0.01), "save_v10: storage fills as it did")
 	check(n33.credits == d33.credits and n33.stock.planks == d33.stock.planks and d33.nodes.all(func(n): return n33.node_by_id(int(n.id)).tier == int(n.tier)), "save_v10: nothing lost")

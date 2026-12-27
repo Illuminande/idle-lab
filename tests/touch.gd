@@ -155,26 +155,26 @@ func run() -> void:
 	await press("skill", "uploading")
 	m.tray_x = m.tray_max()
 	await wait()
-	await drag(tray("export"), Vector2(200, 480))
-	var ex = m.first("export")
-	check(ex != null, "an Export comes up from the tray")
+	await drag(tray("store"), Vector2(200, 480))
+	var ex = lab.nodes[-1]
+	check(ex != null, "a Storehouse comes up from the tray")
 	m.fit()
 	await wait()
 	await drag(m.screen(m.out_port(ex)), mid(saw))
-	check(ex.good == "logs" and m.wired("export", "carpenter"), "dragged to the carpenter, it sends logs")
+	check(lab.links[-1].a == ex.id and lab.store_goods(lab.links[-1]) == ["logs"], "dragged to the carpenter, it sends logs")
 	await tap(mid(ex))
 	await shot("4f_export")
 	await press("pick")
 	await shot("4g_pick")
 	await press("good", "planks")
-	check(ex.good == "planks" and m.page == "" and m.chosen == ex.id and not m.wired("export", "carpenter"), "picking another good takes off the link that made no sense")
+	check(ex.good == "planks" and m.page == "" and m.chosen == ex.id and not m.wired("store", "carpenter"), "picking another good takes off the link that made no sense")
 	await press("keep", 0.5)
 	check(ex.keep == 0.5, "and it can keep half")
 	await press("close")
 	m.fit()
 	await wait()
 	await drag(m.screen(m.out_port(ex)), mid(shop))
-	check(m.wired("export", "market"), "then it goes to the Market")
+	check(m.wired("store", "market"), "then it goes to the Market")
 	await shot("4h_selling")
 	lab.sell(ex)
 	await press("skill", "crafting")
@@ -386,8 +386,6 @@ func run() -> void:
 	await shot("7b_panel")
 	m.chosen = m.first("store").id
 	await shot("7f_store")
-	m.chosen = m.first("export").id
-	await shot("7h_export")
 	m.chosen = m.first("hall").id
 	await shot("7g_hall")
 	m.chosen = null
@@ -444,6 +442,32 @@ func run() -> void:
 	await press("ok")
 	check(m.notice.is_empty() and m.lab.hall > 5, "and starts with a Town Hall as far along")
 	await press("tab", "menu")
+	await press("tab", "settings")
+	await shot("10a_settings")
+	for k in m.SETTINGS:
+		var was_ = m.opt(k[0])
+		await press("set", k[0])
+		check(m.opt(k[0]) != was_, "%s can be changed" % k[1])
+	await shot("10b_changed")
+	m.opts = {}
+	m._read_opts()
+	check(m.opt("rate") == 1 and not m.opt("night") and m.opt("awake"), "settings are kept")
+	for k in m.SETTINGS:
+		for i in 2 if k[0] == "rate" else 1:
+			await press("set", k[0])
+	var line_: String = m.backup()
+	var back_: Dictionary = m.from_backup("  " + line_ + "\n")
+	check(back_.lab.nodes.size() == m.lab.nodes.size() and m.from_backup("hello").is_empty() and m.from_backup(line_.left(200)).is_empty(), "a backup can be read back, and nonsense can't: %d letters" % line_.length())
+	var coins_: float = m.lab.credits
+	m.lab.credits = 0.0
+	m.restoring = back_
+	m.act("restore_yes")
+	await wait()
+	check(m.lab.credits >= coins_ * 0.999 and m.lab.nodes.size() == back_.lab.nodes.size(), "and it brings the game back")
+	m.notice = []
+	m.asking = ""
+	await press("tab", "menu")
+	await press("tab", "settings")
 	await press("erase")
 	await shot("10_erase")
 	await press("ok")

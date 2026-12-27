@@ -25,7 +25,7 @@ const GUIDE := ["Drag from the bottom of the Mine to the Forge. The Forge takes 
 	"Now from the bottom of the Forge to the Market. That brings in coins for new cards.",
 	"Drag a Forest up from the tray.",
 	"Then a Carpenter. Link the Forest to it.",
-	"Link the Forge and the Carpenter to the Import. What they make goes into storage.",
+	"Link the Forge and the Carpenter to the Storehouse. What they make goes into storage.",
 	"Tap a card and upgrade it. That takes goods out of storage.",
 	"Link the Forge and the Carpenter to the Town Hall. Each level it grows opens new cards."]
 
@@ -55,6 +55,7 @@ var stamps := {}            # card id -> seconds since it was built or grew
 var on_board := false       # what is drawn now moves with the board
 var notice_was := []
 var notice_age := 0.0
+var restoring := {}         # the backup it asks about
 var asking := ""            # what the message box wants a yes for
 
 
@@ -78,6 +79,7 @@ func _ready() -> void:
 			save_dir = "user://%s/" % arg.trim_prefix("--saves=")
 			DirAccess.make_dir_recursive_absolute(save_dir)
 	_layout()
+	_read_opts()
 	load_game()
 
 
@@ -103,6 +105,63 @@ func _notification(what: int) -> void:
 			paused_at = 0.0
 		NOTIFICATION_WM_CLOSE_REQUEST, NOTIFICATION_APPLICATION_FOCUS_OUT:
 			save_game()
+
+
+# ---------------- settings ----------------
+
+## What the switches on the Settings page do.
+const SETTINGS := [["night", "Day and night", "The board gets dark in the evening"], ["weather", "Weather", "Rain, snow and leaves"],
+	["village", "Village and plants", "Faint drawings around your cards"], ["walkers", "People on the links", "They carry the goods"],
+	["smoke", "Smoke and sparks", "From cards at work"], ["all", "Upgrade all button", "Over the cards at the bottom"],
+	["ask", "Ask before selling", "Sell takes a second tap"], ["buzz", "Vibration", "A short one when you link or build"],
+	["awake", "Keep the screen on", "While the game is open"], ["rate", "Movement", ""]]
+const RATES := [["Normal", "Slows down while you only watch"], ["Smooth", "Always smooth. Uses more battery"], ["Battery saver", "Always slower"]]
+const BACKUP := "IDLELAB1:"
+
+
+func _read_opts() -> void:
+	var d = JSON.parse_string(FileAccess.get_file_as_string(save_dir + "settings.json")) if FileAccess.file_exists(save_dir + "settings.json") else {}
+	opts = d if d is Dictionary else {}
+	opts.rate = clampi(int(opt("rate")), 0, RATES.size() - 1)
+	_use_opts()
+
+
+func _use_opts() -> void:
+	DisplayServer.screen_set_keep_on(opt("awake"))
+	if ground:
+		ground.next_sky = 0.0
+		ground.look_up(Time.get_datetime_dict_from_system())
+		ground.queue_redraw()
+		ground.plants.queue_redraw()
+
+
+func set_opt(k: String) -> void:
+	opts[k] = (opt(k) + 1) % RATES.size() if k == "rate" else not opt(k)
+	var f := FileAccess.open(save_dir + "settings.json", FileAccess.WRITE)
+	if f:
+		f.store_string(JSON.stringify(opts))
+	_use_opts()
+
+
+## The whole game as a line of text, to keep somewhere or take to another phone.
+func backup() -> String:
+	var raw := JSON.stringify({"saved_at": now(), "lab": lab.to_dict()}, "", true, true).to_utf8_buffer()
+	return BACKUP + Marshalls.raw_to_base64(raw.compress(FileAccess.COMPRESSION_GZIP))
+
+
+## What such a line holds, or {} when it isn't one.
+static func from_backup(words: String) -> Dictionary:
+	words = words.strip_edges()
+	if not words.begins_with(BACKUP):
+		return {}
+	var raw := Marshalls.base64_to_raw(words.trim_prefix(BACKUP))
+	if raw.size() < 20 or raw[0] != 31 or raw[1] != 139:
+		return {}
+	var j := JSON.new()
+	if j.parse(raw.decompress_dynamic(20000000, FileAccess.COMPRESSION_GZIP).get_string_from_utf8()) != OK:
+		return {}
+	var d = j.data
+	return d if d is Dictionary and d.get("lab") is Dictionary and d.lab.get("nodes") is Array and not d.lab.nodes.is_empty() else {}
 
 
 # ---------------- saving and time away ----------------
@@ -147,24 +206,23 @@ func load_game() -> void:
 		lab.from_dict(d.lab)
 		_catch_up(now() - float(d.get("saved_at", now())))
 		if int(d.lab.get("v", 1)) < 10:
-			notice = ([] if notice.is_empty() else notice + ["* * *"]) + ["What's new", "Cards linked to an Import fill your storage, and you build and upgrade with those goods. An Export sends them back out.",
+			notice = ([] if notice.is_empty() else notice + ["* * *"]) + ["What's new", "Cards linked to a Storehouse fill your storage, and you build and upgrade with those goods.",
 				"Skill levels are gone. The Town Hall takes goods to grow, and each level opens new cards. Yours starts at level %d." % lab.hall]
-		elif int(d.lab.v) < 11:
-			notice = ([] if notice.is_empty() else notice + ["* * *"]) + ["What's new", "The Storehouse is split in two. Goods go into storage through an Import, and come out through an Export.",
-				"Yours are now Imports. Links that came out of them start at new Exports, so your board keeps working.", "Tap an Export to pick what it sends and how much to keep."]
-		if int(d.lab.get("v", 1)) < 16:
+		if int(d.lab.get("v", 1)) < 17:
 			var was: int = int(d.lab.get("v", 1))
 			notice = ([] if notice.is_empty() else notice + ["* * *"]) + ["What's new"]
+			if was >= 11:
+				notice.append("Imports and Exports are Storehouses now. Goods go in and out of the same card. Link one to a card and it brings all that card needs.")
 			if was < 15:
 				notice.append("The new Mine, Forest and Fishing Net bring up a few goods at once. Link one to any card that uses something in it. Red numbers go to waste.")
 				if d.lab.get("nodes", []).any(func(n): return n.kind == "sorter"):
 					notice.append("Sorters are gone. Their links go straight to your cards now, and all you spent on them came back.")
 			notice.append("Queue an upgrade before you have the goods, and it starts by itself. The round arrow undoes the last thing.")
 			notice.append("Hold an empty spot, then drag a box to move several cards.")
-			notice.append("Carpenters leave sawdust and Mills leave bran in storage. Send them out with an Export.")
-			notice.append("The Library is in the Menu." + (" The Map has towns to supply." if lab.hall >= MAP_FROM else ""))
+			notice.append("Carpenters leave sawdust and Mills leave bran in storage.")
+			notice.append("The Library and Settings are in the Menu." + (" The Map has towns to supply." if lab.hall >= MAP_FROM else ""))
 			for k in NEW_IN_13 + NEW_IN_15 + NEW_IN_16:
-				if lab.open(k) and (was < 13 or (k in NEW_IN_15 and was < 15) or k in NEW_IN_16):
+				if lab.open(k) and (was < 13 or (k in NEW_IN_15 and was < 15) or (k in NEW_IN_16 and was < 16)):
 					fresh[k] = true
 		if int(d.lab.get("v", 1)) < 12:
 			notice = ([] if notice.is_empty() else notice + ["* * *"]) + ["Rows", "Cards have a size limit now. It goes up as the Town Hall grows.",
@@ -220,7 +278,7 @@ func _process(delta: float) -> void:
 	if not past.is_empty() and past[-1].of != lab:
 		past.clear()   # another board
 	group = group if group.keys().all(func(id): return lab.node_by_id(id) != null) else {}
-	Engine.max_fps = 60 if awake > 0.0 else 30   # easy on the battery while you only watch
+	Engine.max_fps = 60 if opt("rate") == 1 or (awake > 0.0 and opt("rate") == 0) else 30   # easy on the battery while you only watch
 	_layout()
 	lab.step(minf(delta, 0.25))
 	if testing and fast > 1:
@@ -433,6 +491,33 @@ func act(what: String, arg = null) -> void:
 				tray_tip = ""
 			notice = []
 			asking = ""
+		"set":
+			set_opt(arg)
+			_buzz()
+		"copy":
+			DisplayServer.clipboard_set(backup())
+			say("Backup copied. Paste it somewhere safe, like a note.", GOLD, 5.0)
+		"restore":
+			restoring = from_backup(DisplayServer.clipboard_get())
+			if restoring.is_empty():
+				say("Copy your backup text first, then tap here.", BAD, 5.0)
+			else:
+				asking = "restore"
+				notice = ["Use this backup?", "It is from %s ago, at Town Hall level %d." % [span(maxf(0.0, now() - float(restoring.get("saved_at", now())))), int(restoring.lab.get("hall", 1))], "It takes the place of the game you have now."]
+		"restore_yes":
+			var back := Lab.new()
+			back.from_dict(restoring.lab)
+			Save.write(save_dir + save_name(), back, minf(now(), float(restoring.get("saved_at", now()))))
+			restoring = {}
+			notice = []
+			asking = ""
+			page = ""
+			chosen = null
+			picked = null
+			glow.clear()
+			fresh.clear()
+			load_game()
+			say("Your backup is back.", GOLD)
 		"erase":
 			asking = "erase"
 			notice = ["Erase all progress?", "Your cards, goods, coins, Town Hall and relics all go, and you start again from the first mine.", "This can't be undone."]
@@ -513,7 +598,8 @@ func act(what: String, arg = null) -> void:
 				lab.enqueue(n)
 			_buzz()
 		"sell":
-			if sure:
+			if sure or not opt("ask"):
+				sure = false
 				var n: Dictionary = lab.node_by_id(chosen)
 				chosen = null
 				remember("%s sold" % CARDS[n.kind].name)
@@ -628,7 +714,7 @@ func button(r: Rect2, what: String, arg = null) -> void:
 
 
 static func tint(kind: String) -> Color:
-	return Color(ITEMS[CARDS[kind].out][2]) if CARDS[kind].out != "" else Color("#d9b86a") if Lab.is_store(kind) or Lab.is_export(kind) else Color(Lab.SKILLS.uploading.col)
+	return Color(ITEMS[CARDS[kind].out][2]) if CARDS[kind].out != "" else Color("#d9b86a") if Lab.is_store(kind) else Color(Lab.SKILLS.uploading.col)
 
 
 ## A rounded box, kept so each look is only made once.
@@ -711,6 +797,9 @@ func card_rows(kind: String, flag: Array, n: Dictionary, open_forge: bool) -> Ar
 			rows.append(["", "and %d more" % (sold.size() - 2), "", DIM])
 		if rows.is_empty():
 			rows.append(["", "sells any goods", "", DIM])
+	elif Lab.is_store(kind) and not n.is_empty() and n.good != "all":   # it only sends this one
+		rows.append([n.good, "", fmt(floorf(lab.stock.get(n.good, 0.0))), FULL if lab.is_full(n.good) else TEXT])
+		rows.append(["", "sends this", "", DIM])
 	elif Lab.is_store(kind):
 		var most := lab.stock.keys().filter(func(g): return lab.stock[g] >= 1.0)
 		most.sort_custom(func(x, y): return lab.stock[x] > lab.stock[y])
@@ -720,13 +809,6 @@ func card_rows(kind: String, flag: Array, n: Dictionary, open_forge: bool) -> Ar
 			rows.append(["", "and %d more" % (most.size() - 2), "", DIM])
 		if rows.is_empty():
 			rows.append(["", "keeps any goods", "", DIM])
-	elif Lab.is_export(kind):
-		if n.is_empty() or n.good == "":
-			rows.append(["", "sends goods out", "", DIM])
-		else:
-			rows.append(["", "all goods", "", TEXT] if n.good == "all" else [n.good, "", fmt(floorf(lab.stock.get(n.good, 0.0))), TEXT])
-			if n.keep > 0.0:
-				rows.append(["", "only extra" if n.keep == 1.0 else "keeps half", "", DIM])
 	elif Lab.is_hall(kind):
 		var left: Dictionary = lab.hall_left() if not n.is_empty() and lab.hall_waits() else {}
 		for g in lab.hall_takes() if not n.is_empty() else []:
@@ -804,7 +886,7 @@ func card(at: Vector2, kind: String, line: String, line_col: Color, dim := false
 		b.draw_center = false
 		boxes[edge] = b
 	draw_style_box(boxes[edge], Rect2(at + Vector2(4, 4), CARD - Vector2(8, 11)))
-	var rank: int = 0 if n.is_empty() or Lab.is_export(kind) else n.tier / 10 if not Lab.is_hall(kind) else lab.hall / 6
+	var rank: int = 0 if n.is_empty() else n.tier / 10 if not Lab.is_hall(kind) else lab.hall / 6
 	if rank > 0:   # finer paper: gilt corners, then a gilt line, then studs on the sides
 		var gilt := Color(HONEY, fade)
 		var a := at + Vector2(6, 6)
@@ -843,7 +925,7 @@ func card(at: Vector2, kind: String, line: String, line_col: Color, dim := false
 	if not flag.is_empty():
 		draw_rect(Rect2(art.position, Vector2(art.size.x, 23)), WAX if flag[0] == "in" else SEA)
 		text(art.position + Vector2(4, 17), flag[1] if flag.size() < 5 else "low on %s" % flag[1], 16, Color("#fff6e4"), 1, art.size.x - 8, true)
-	if not n.is_empty() and not Lab.is_export(kind):
+	if not n.is_empty():
 		text(Vector2(art.position.x + 3, art.end.y - 4), "level" if Lab.is_hall(kind) else "size", 12, Color(SOFT, fade))
 		text(Vector2(art.position.x + 4, art.end.y - 4), str(lab.hall if Lab.is_hall(kind) else n.tier), 17, Color(INK, fade), 2, art.size.x - 7, true)
 		if not Lab.is_hall(kind) and not Lab.is_store(kind):   # how much of the time it works
@@ -955,8 +1037,6 @@ func foot_word(kind: String, open_forge: bool, n: Dictionary) -> String:
 		return "coins"
 	if Lab.is_store(kind):
 		return "room, shared" if lab.nodes.filter(func(m): return Lab.is_store(m.kind)).size() > 1 else "room for each"
-	if Lab.is_export(kind):
-		return "a minute" if n.get("good", "") in ["", "all"] else ITEMS[n.good][0]
 	if Lab.is_hall(kind):
 		return "to level %d" % (lab.hall + 1) if not lab.hall_takes().is_empty() else "finished"
 	return "bars" if open_forge else ITEMS[CARDS[kind].out][0]
@@ -980,8 +1060,6 @@ func foot_line(n: Dictionary) -> String:
 func foot_fill(n: Dictionary) -> float:
 	if Lab.is_hall(n.kind):
 		return lab.hall_work / lab.hall_time() if not lab.hall_takes().is_empty() else 1.0
-	if Lab.is_export(n.kind):
-		return clampf(lab.stock.get(n.good, 0.0) / maxf(lab.holds(), 1.0), 0.0, 1.0)
 	if Lab.is_store(n.kind):
 		return clampf(lab.stock.values().max() / lab.holds(), 0.0, 1.0) if not lab.stock.is_empty() else 0.0
 	return lab.busy(n)
@@ -1014,6 +1092,7 @@ func _draw() -> void:
 			"library": _library()
 			"kingdom": _kingdom()
 			"menu": _menu()
+			"settings": _settings()
 	_bar()
 	_nav()
 	_toast()
@@ -1045,11 +1124,11 @@ func _board() -> void:
 		if zoom > 0.3:   # an inked edge
 			draw_polyline(curves[l.id], Color(INK, 0.55 if flow > 0.0 else 0.22), 7.5, true)
 		draw_polyline(curves[l.id], line.lerp(LAND, 0.12 if flow > 0.0 else 0.55), 4.5, true)
-		if flow > 0.0 and zoom > 0.5:
+		if flow > 0.0 and zoom > 0.5 and opt("walkers"):
 			carriers(curves[l.id], fposmod(clock * 60.0, 360.0))
 		if flow > 0.0:
 			if good_of(l) != "":
-				var mix: Array = lab.sold[l.id].keys() if lab.sold.has(l.id) and Lab.is_mixed(lab.node_by_id(l.a).kind) else [good_of(l)]
+				var mix: Array = lab.sold[l.id].keys() if lab.sold.has(l.id) and not Lab.is_shop(lab.node_by_id(l.b).kind) else [good_of(l)]
 				for i in mix.size():   # a link from a mixed bag shows all it carries, one after another
 					var gap := 120.0 if mix.size() == 1 else 90.0
 					parcels(curves[l.id], fposmod(clock * 60.0 + i * gap, gap * mix.size()), gap * mix.size(), mix[i], Color(ITEMS[mix[i]][2]).lightened(0.25))
@@ -1079,7 +1158,7 @@ func _board() -> void:
 	if mode == "wire" and moved:
 		var to = wire_target(finger) if finger.y < low() else null
 		var good := Lab.out_of(held)
-		if Lab.is_export(held.kind) and held.good == "" and to and not Lab.is_shop(to.kind) and not Lab.is_hall(to.kind) and lab.cant_link(held, to) == "":
+		if Lab.is_store(held.kind) and held.good == "all" and to and not Lab.is_shop(to.kind) and not Lab.is_hall(to.kind) and lab.cant_link(held, to) == "":
 			good = lab._from_pile(to)
 		if Lab.is_mixed(held.kind) and to and lab.cant_link(held, to) == "":
 			good = lab.parts_for(held, to)[0]
@@ -1099,6 +1178,8 @@ func _board() -> void:
 
 ## Specks that drift up from cards at work: sparks, bubbles, chaff. Idle cards have none.
 func motes(seen: Rect2) -> void:
+	if not opt("smoke"):
+		return
 	for n in lab.nodes:
 		if lab.run.get(n.id, 0.0) <= 0.0 or not seen.has_point(n.pos + CARD * 0.5):
 			continue
@@ -1162,7 +1243,7 @@ func _over() -> void:
 			can_up = lab.ready_up().size()
 			can_study = lab.study == "" and Lab.STUDIES.keys().any(func(k): return not lab.studies.has(k) and lab.hall >= Lab.STUDIES[k][1] and lab.has_goods(lab.study_cost(k)))
 			can_send = Lab.TOWNS.keys().any(func(k): return lab.can_send(k))
-		if can_up > 1 and chosen == null:
+		if can_up > 1 and chosen == null and opt("all"):
 			var a := Rect2(16, low() - 76, 190, 60)
 			slip(a, GOLD)
 			text(a.position + Vector2(8, 38), "Upgrade all %d" % can_up, 23, INK, 1, a.size.x - 16, true)
@@ -1238,7 +1319,7 @@ func _nav() -> void:
 	var w := (vs.x - 16) / tabs.size()
 	for i in tabs.size():
 		var r := Rect2(8 + i * w + 5, nav_y() + 11, w - 10, NAV_H - 22)
-		var on: bool = page == tabs[i][0] or (page in ["relics", "library"] and tabs[i][0] == "menu")
+		var on: bool = page == tabs[i][0] or (page in ["relics", "library", "settings"] and tabs[i][0] == "menu")
 		if on:
 			slip(r)
 		else:
@@ -1258,9 +1339,7 @@ static func recipe(kind: String) -> String:
 	if c.has("pay"):
 		return "Sells any goods, the most valuable first%s." % ("" if c.pay == 1.0 else ", for %s times the normal price" % c.pay)
 	if kind == "store":
-		return "Puts goods into storage, to build and upgrade with. All Imports share it, and each adds room."
-	if kind == "export":
-		return "Sends goods out of storage to cards, a Market or the Town Hall."
+		return "Stores goods to build and upgrade with, and sends them to cards you link it to. All Storehouses share."
 	if kind == "hall":
 		return "Grows while it gets these goods. Each level opens cards, and makes every card 8% faster."
 	if Lab.BAGS.has(c.out):
@@ -1376,10 +1455,8 @@ func _panel() -> void:
 	for s in [Vector2(12, 12), Vector2(12, -12)]:
 		draw_line(x.get_center() - s, x.get_center() + s, DIM, 4.0)
 	button(x, "close")
-	if Lab.is_export(n.kind):
-		_export_foot(y, n)
-		_sell_button(y, n)
-		return
+	if Lab.is_store(n.kind):
+		_store_foot(y, n)
 	if Lab.is_hall(n.kind):
 		_hall_foot(Rect2(24, y + 308, vs.x - 48, 102), n)
 		return
@@ -1416,25 +1493,24 @@ func _panel() -> void:
 	_sell_button(y, n)
 
 
-## What an Export sends, and how much it leaves in storage.
-func _export_foot(y: float, n: Dictionary) -> void:
-	var r := Rect2(24, y + 232, vs.x - 48, 60)
+## What a Storehouse sends to cards, and how much it leaves when it sells to a shop.
+func _store_foot(y: float, n: Dictionary) -> void:
+	var w := (vs.x - 60) * 0.5
+	var any: bool = n.good == "all"
+	var r := Rect2(24, y + 226, w, 70)
 	slip(r)
-	text(r.position + Vector2(16, 39), "Sends", 22, SOFT)
-	if ITEMS.has(n.good):
-		icon(source[n.good], r.position + Vector2(96, 12), 32, dye(n.good))
-	text(r.position + Vector2(138 if ITEMS.has(n.good) else 96, 39), "all goods" if n.good == "all" else ITEMS[n.good][0] if n.good != "" else "nothing yet", 24, INK, 0, r.size.x - 280, true)
-	text(r.position + Vector2(0, 39), "Change" if n.good != "" else "Pick", 24, HONEY, 2, r.size.x - 16, true)
+	text(r.position + Vector2(14, 27), "Sends out", 18, SOFT)
+	text(r.position + Vector2(0, 27), "Change", 18, HONEY, 2, w - 14, true)
+	if not any:
+		icon(source[n.good], r.position + Vector2(12, 34), 28, dye(n.good))
+	text(r.position + Vector2(14 if any else 48, 56), "what cards need" if any else ITEMS[n.good][0], 23, INK, 0, w - 62, true)
 	button(r, "pick")
-	var w := (vs.x - 254 - 16) / 3.0
-	for i in 3:
-		var keep: float = [0.0, 0.5, 1.0][i]
-		var on: bool = n.keep == keep
-		var b := Rect2(24 + i * (w + 8), y + 308, w, 102)
-		slip(b, GOLD if on else PAPER)
-		text(b.position + Vector2(4, 44), ["Send all", "Keep half", "Only extra"][i], 24, INK, 1, w - 8, true)
-		text(b.position + Vector2(4, 76), ["down to 0", "in storage", "when full"][i], 18, INK if on else SOFT, 1, w - 8)
-		button(b, "keep", keep)
+	var s := Rect2(36 + w, y + 226, w, 70)
+	slip(s)
+	text(s.position + Vector2(14, 27), "Sells to shops", 18, SOFT)
+	text(s.position + Vector2(0, 27), "Change", 18, HONEY, 2, w - 14, true)
+	text(s.position + Vector2(14, 56), "all it has" if n.keep == 0.0 else "down to half full" if n.keep < 1.0 else "only when full", 23, INK, 0, w - 28, true)
+	button(s, "keep", {1.0: 0.5, 0.5: 0.0}.get(n.keep, 1.0))
 
 
 func _sell_button(y: float, n: Dictionary) -> void:
@@ -1463,14 +1539,14 @@ func _hall_foot(r: Rect2, n: Dictionary) -> void:
 func _goods() -> void:
 	var y := top() + 50
 	var asks: bool = picking != null and lab.node_by_id(picking) != null
-	text(Vector2(24, y), "What should this Export send?" if asks else "Your storage", 30, INK, 0, -1, true)
-	text(Vector2(24, y + 36), "Tap one." if asks else "Room for %s of each. Upgrade an Import, or build another, for more." % fmt(lab.holds()), 22, INK, 0, vs.x - 48)
+	text(Vector2(24, y), "What should this send out?" if asks else "Your storage", 30, INK, 0, -1, true)
+	text(Vector2(24, y + 36), "Tap one." if asks else "Room for %s of each. Upgrade a Storehouse, or build another, for more." % fmt(lab.holds()), 22, INK, 0, vs.x - 48)
 	y += 62
 	var ks := ITEMS.keys().filter(func(g): return lab.stock.get(g, 0.0) >= 1.0 or lab.into.get(g, 0.0) > 0.0 or lab.off.get(g, 0.0) > 0.0 or (asks and lab.nodes.any(func(n): return CARDS[n.kind].out == g)))
 	if asks:
 		ks.push_front("all")
 	if ks.is_empty():
-		text(Vector2(24, y + 40), "Nothing yet. Link cards to an Import.", 24, INK, 0, vs.x - 48)
+		text(Vector2(24, y + 40), "Nothing yet. Link cards to a Storehouse.", 24, INK, 0, vs.x - 48)
 		return
 	var h := minf(88.0, (nav_y() - y - 10) / ceilf(ks.size() / 2.0))
 	var w := (vs.x - 50) * 0.5
@@ -1483,8 +1559,8 @@ func _goods() -> void:
 			button(r, "good", g)
 		if g == "all":
 			slip(r)
-			text(at + Vector2(16, h * 0.4), "All goods", 20, INK, 0, w - 32, true)
-			text(at + Vector2(16, h * 0.76), "to a Market or the Town Hall", 18, SOFT, 0, w - 32)
+			text(at + Vector2(16, h * 0.4), "What cards need", 20, INK, 0, w - 32, true)
+			text(at + Vector2(16, h * 0.76), "any goods, to any card", 18, SOFT, 0, w - 32)
 			continue
 		var have: float = lab.stock.get(g, 0.0)
 		var gain: float = (lab.into.get(g, 0.0) - lab.off.get(g, 0.0)) * 60.0
@@ -1648,21 +1724,49 @@ func _menu() -> void:
 		var open_: int = Lab.STUDIES.keys().filter(func(k): return not lab.studies.has(k) and lab.hall >= Lab.STUDIES[k][1]).size()
 		rows.append(["Library", "Studying %s, %s left" % [Lab.STUDIES[lab.study][0], span(lab.study_left)] if lab.study != "" else "%d to study" % open_ if open_ > 0 else "All read for now", "library"])
 	rows.append(["Relics", "Found %d of %d. They help by themselves" % [lab.relics.size(), Lab.RELICS.size()], "relics"])
-	if not testing:
-		rows.append(["Erase progress", "Start again from nothing", "erase"])
+	rows.append(["Settings", "Looks, battery, backups and starting over", "settings"])
 	for r in rows:
 		var b := Rect2(20, y, vs.x - 40, 112)
 		slip(b)
-		text(Vector2(48, y + 50), r[0], 29, WAX if r[2] == "erase" else INK, 0, vs.x - 96, true)
+		text(Vector2(48, y + 50), r[0], 29, INK, 0, vs.x - 96, true)
 		text(Vector2(48, y + 84), r[1], 22, SOFT, 0, vs.x - 96)
 		if r[2] == "library" and can_study:
 			draw_circle(b.position + Vector2(b.size.x - 26, 30), 9.0 + sin(clock * 4.0), WAX)
-		if r[2] in ["relics", "library"]:
+		if r[2] in ["relics", "library", "settings"]:
 			button(b, "tab", r[2])
 		else:
 			button(b, r[2])
 		y += 128
 	text(Vector2(0, nav_y() - 30), "Idle Lab %s" % ProjectSettings.get_setting("application/config/version", ""), 20, INK, 1, vs.x)
+
+
+func _settings() -> void:
+	var y := top() + 50
+	text(Vector2(24, y), "Settings", 30, INK, 0, -1, true)
+	y += 22
+	var more := [] if testing else [["Copy backup", "The whole game as text", "copy"], ["Use a backup", "From text you copied", "restore"], ["Erase progress", "Start again from nothing", "erase"]]
+	var h := minf(92.0, (nav_y() - y - 12.0) / (SETTINGS.size() + (2 if not testing else 0)))
+	for s in SETTINGS:
+		var r := Rect2(20, y, vs.x - 40, h - 8)
+		var on = opt(s[0])
+		slip(r)
+		text(r.position + Vector2(24, h * 0.40), s[1], 25, INK, 0, r.size.x - 220, true)
+		text(r.position + Vector2(24, h * 0.74), s[2] if s[0] != "rate" else RATES[on][1], 19, SOFT, 0, r.size.x - 200)
+		if s[0] == "rate":
+			text(r.position + Vector2(0, h * 0.55), RATES[on][0], 23, HONEY, 2, r.size.x - 24, true)
+		else:   # a switch
+			var k := Rect2(r.end.x - 100, r.get_center().y - 19, 76, 38)
+			box(k, GOLD if on else Color(INK, 0.22), Color.TRANSPARENT, 0, 19)
+			draw_circle(Vector2(k.end.x - 19 if on else k.position.x + 19, k.get_center().y), 15.0, PAPER if on else SOFT)
+		button(r, "set", s[0])
+		y += h
+	for i in more.size():
+		var half := (vs.x - 50) * 0.5
+		var r := Rect2(20 + i * (half + 10), y, half, h - 8) if i < 2 else Rect2(20, y + h, vs.x - 40, h - 8)
+		slip(r)
+		text(r.position + Vector2(20, h * 0.40), more[i][0], 25, WAX if i == 2 else INK, 0, r.size.x - 40, true)
+		text(r.position + Vector2(20, h * 0.74), more[i][1], 19, SOFT, 0, r.size.x - 40)
+		button(r, more[i][2])
 
 
 func _toast() -> void:
@@ -1750,7 +1854,7 @@ func _notice() -> void:
 		b.size.x = (b.size.x - 20) * 0.5
 		var yes := Rect2(b.end.x + 20, b.position.y, b.size.x, b.size.y)
 		slip(yes, WAX)
-		text(Vector2(yes.position.x, yes.position.y + 42), "Erase", 27, PAPER, 1, yes.size.x, true)
+		text(Vector2(yes.position.x, yes.position.y + 42), "Erase" if asking == "erase" else "Use it", 27, PAPER, 1, yes.size.x, true)
 		button(yes, asking + "_yes")
 	slip(b, GOLD)
 	text(Vector2(b.position.x, b.position.y + 42), "OK" if asking == "" else "Keep playing", 27, INK, 1, b.size.x, true)

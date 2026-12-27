@@ -35,7 +35,8 @@ var awake := 2.0
 var page := ""               # "", "relics", "menu"
 var chosen = null            # id of the card whose panel is open
 var sure := false            # sell was pressed once
-var picking = null           # id of the Export that is getting another good
+var picking = null           # id of the Storehouse that is getting another good
+var opts := {}               # what is set on the Settings page. See opt()
 var notice := []             # lines of a message box, or nothing
 var picked = null            # id of the wire showing its remove button
 var picked_at := Vector2.ZERO
@@ -208,7 +209,7 @@ func port_at(p: Vector2) -> Dictionary:
 
 ## Can links go out of this card?
 static func sends(n: Dictionary) -> bool:
-	return not Lab.is_sink(n.kind) and not Lab.is_hall(n.kind)
+	return not Lab.is_shop(n.kind) and not Lab.is_hall(n.kind)
 
 
 func wire_at(p: Vector2):
@@ -291,7 +292,7 @@ func lay_wires() -> void:
 
 
 ## The best way from one card to another. `from` is the id of the card it leaves, or -1 for
-## a link still in the hand, which nothing gets in the way of. `good` is set for a link out of an Export.
+## a link still in the hand, which nothing gets in the way of. `good` is set for a link out of a Storehouse.
 func route(a: Rect2, b: Rect2, from := -1, good := "") -> PackedVector2Array:
 	var best := [INF, PackedVector2Array(), 1.0]   # the last is how much cheaper a shared line can get
 	var walls := []      # cards that could be in the way
@@ -800,6 +801,11 @@ func wire_target(p: Vector2):
 	return best
 
 
+## Is this set on the Settings page? Everything but keeping the screen on starts that way.
+func opt(k: String):
+	return opts.get(k, {"awake": false, "rate": 0}.get(k, true))
+
+
 func _buzz() -> void:
-	if OS.has_feature("mobile"):
+	if OS.has_feature("mobile") and opt("buzz"):
 		Input.vibrate_handheld(12)

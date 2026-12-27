@@ -144,7 +144,7 @@ static func sky_at(day: Dictionary) -> String:
 
 func look_up(day: Dictionary) -> void:
 	var was := night
-	night = dark(day.hour + day.minute / 60.0)
+	night = dark(day.hour + day.minute / 60.0) if board.opt("night") else 0.0
 	sky = sky_at(day)
 	if absf(was - night) > 0.004:
 		queue_redraw()
@@ -152,7 +152,7 @@ func look_up(day: Dictionary) -> void:
 
 ## Faint rain, snow or leaves over the land, under the links and cards.
 func weather(on: Node2D) -> void:
-	if sky == "" or not shown:
+	if sky == "" or not shown or not board.opt("weather"):
 		return
 	var from: Vector2 = board.cam
 	var size: Vector2 = board.vs / board.zoom
@@ -310,6 +310,8 @@ func _draw() -> void:
 
 
 func _lay(on: Node2D, sways: bool) -> void:
+	if not board.opt("village"):
+		return
 	for t in things:
 		if (t[0] in SWAYS) != sways:
 			continue

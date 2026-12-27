@@ -13,15 +13,6 @@ func near(a: float, b: float) -> bool:
 	return absf(a - b) <= 0.01 * maxf(absf(b), 0.01)
 
 
-## An Export of this good, linked to a card.
-func export_to(lab, good: String, to: Dictionary, keep := 0.0) -> Dictionary:
-	var x: Dictionary = lab.add("export", Vector2.ZERO)
-	x.good = good
-	x.keep = keep
-	lab.link(x, to)
-	return x
-
-
 ## The board games began with before the Mine brought up mixed ore.
 func _plain(lab: Lab) -> void:
 	lab.credits = 40.0
@@ -89,9 +80,9 @@ func _init() -> void:
 	p1.link(pf, ps)
 	p1.advance(50.0)
 	check(near(p1.stock.wheat, 50.0) and p1.flags.get(pf.id, []).is_empty(), "wheat piles up")
-	var px: Dictionary = p1.add("export", Vector2.ZERO)
-	check(p1.cant_link(ps, pm) != "" and p1.cant_link(pf, px) != "" and p1.cant_link(px, ps) != "", "goods go into an Import and out of an Export")
-	check(p1.link(px, pm) != null and px.good == "wheat" and p1._good(p1.links[1]) == "wheat" and p1.cant_link(px, pm) != "", "a new Export sends the mill what it needs, once")
+	check(p1.cant_link(ps, p1.add("store", Vector2(900, 0))) != "", "a Storehouse needs no link to another")
+	check(p1.link(ps, pm) != null and p1.store_goods(p1.links[1]) == ["wheat"] and p1.cant_link(ps, pm) != "", "a Storehouse sends the mill what it needs, once")
+	p1.sell(p1.nodes[-1])
 	p1.link(pm, ps)
 	p1.solve()
 	check(near(p1.run[pm.id], 1.0) and near(p1.into.wheat - p1.off.wheat, -1.0), "and the pile shrinks")
@@ -237,7 +228,7 @@ func _init() -> void:
 	bare.xp = {"mining": 9.0e8, "crafting": 9.0e8 * pow(0.2, 5)}
 	var before := Lab.new()
 	before.from_dict(bare)
-	check(before.hall == 16 and before.count("hall") == 1 and before.count("store") == 1 and before.nodes.size() == b.nodes.size() + 2, "a 2.3 save gets a Town Hall at level %d and an Import" % before.hall)
+	check(before.hall == 16 and before.count("hall") == 1 and before.count("store") == 1 and before.nodes.size() == b.nodes.size() + 2, "a 2.3 save gets a Town Hall at level %d and a Storehouse" % before.hall)
 	check(Lab.copy_cost("forest", 3) == 240.0 and Lab.copy_cost("forest", 4) == 960.0, "what copies cost before is still known")
 	var got := r.away(7200.0)
 	check(got.credits > 0.0 and near(got.credits, r.credits - 55.0), "time away pays")
@@ -251,17 +242,17 @@ func _init() -> void:
 		if r.node_by_id(l.a).pos.y >= r.node_by_id(l.b).pos.y:
 			clash += 1
 	check(clash == 0, "tidying leaves no overlaps and runs downhill")
-	# an Export sells: only what doesn't fit, down to half, or everything
+	# a Storehouse sells: only what doesn't fit, down to half, or everything
 	var q := Lab.new()
 	var qf: Dictionary = q.add("forest", Vector2.ZERO)
 	var qs: Dictionary = q.add("store", Vector2.ZERO)
 	var qm: Dictionary = q.add("market", Vector2.ZERO)
-	var qx: Dictionary = q.add("export", Vector2.ZERO)
+	var qx := qs
 	q.link(qf, qs)
 	q.link(qx, qm)
-	check(qx.good == "all" and qx.keep == 1.0, "a new Export linked to a Market sells what doesn't fit")
+	check(qx.good == "all" and qx.keep == 1.0, "a Storehouse linked to a Market sells what doesn't fit")
 	q.solve()
-	check(q.rate == 0.0 and q.run[qf.id] > 0.0 and q.flags[qx.id][1] == "keeping it", "so nothing while there is room")
+	check(q.rate == 0.0 and q.run[qf.id] > 0.0, "so nothing while there is room")
 	q.advance(3600.0)
 	q.solve()
 	check(near(q.rate, 1.0) and near(q.stock.logs, 200.0) and q._good(q.links[1]) == "logs", "a full pile sells what comes in: %.2f a second" % q.rate)
@@ -277,7 +268,7 @@ func _init() -> void:
 	q.advance(86400.0)
 	check(near(q.stock.logs, 100.0) and near(q.rate, 1.0), "to half, and stays there: %.2f, %.2f a second" % [q.stock.logs, q.rate])
 	var qc: Dictionary = q.add("carpenter", Vector2.ZERO)
-	export_to(q, "logs", qc)
+	q.link(qs, qc)
 	q.link(qc, qs)
 	q.advance(30.0)
 	check(q.stock.logs < 95.0 and q.carry[q.links[1].id] == 0.0, "a card may still take the kept half: %.1f" % q.stock.logs)
@@ -290,24 +281,23 @@ func _init() -> void:
 	q.set_good(qx, "all")
 	q.advance(3600.0)
 	check(q.stock.logs < 0.01 and q.stock.planks < 0.01, "all goods, all of it: %s" % [q.stock])
-	q.link(qx, qc)
-	check(q.links.filter(func(l): return l.a == qx.id).size() == 1, "all goods can't go to a card")
+	check(q.links.filter(func(l): return l.a == qx.id).size() == 2, "and the Carpenter keeps its link")
 	q.set_good(qx, "planks")
 	q.set_keep(qx, 0.5)
 	var q2 := Lab.new()
 	q2.from_dict(JSON.parse_string(JSON.stringify(q.to_dict(), "", true, true)))
 	q2.solve()
 	q.solve()
-	check(q2.node_by_id(qx.id).good == "planks" and q2.node_by_id(qx.id).keep == 0.5 and q2.links.size() == q.links.size() and near(q2.rate, q.rate), "Exports are saved")
+	check(q2.node_by_id(qx.id).good == "planks" and q2.node_by_id(qx.id).keep == 0.5 and q2.links.size() == q.links.size() and near(q2.rate, q.rate), "what it sends is saved")
 	q.credits = 500.0
-	check(q.cost("export") == 50.0 and q.goods_for("export").is_empty() and not q.upgrade(qx), "every Export costs the same")
+	check(q.cost("store") == 50.0 and q.goods_for("store").is_empty(), "every Storehouse costs 50 coins and nothing else")
 	# the Town Hall leaves the pile alone until it holds enough for the whole level
 	var town := Lab.new()
 	var towns: Dictionary = town.add("store", Vector2.ZERO)
 	var townh: Dictionary = town.add("hall", Vector2.ZERO)
-	var townx: Dictionary = town.add("export", Vector2.ZERO)
+	var townx := towns
 	town.link(townx, townh)
-	check(townx.good == "all" and townx.keep == 0.0, "a new Export brings the Town Hall all it wants")
+	check(town.hall_goods(town.links[0]).size() == 2, "a Storehouse brings the Town Hall all it wants")
 	town.stock = {"planks": 200.0, "copper": 71.0}
 	town.advance(600.0)
 	check(town.hall_waits() and town.stock.planks == 200.0 and town.stock.copper == 71.0 and town.hall_work == 0.0 and town.state(townh).begins_with("Waiting"), "the Town Hall waits while the pile is short: " + town.state(townh))
@@ -337,10 +327,30 @@ func _init() -> void:
 	town.hall_work = 0.0
 	town.dirty = true
 	town.solve()
-	check(town.state(townh).contains("upgrade an Import"), "says when there is too little room")
+	check(town.state(townh).contains("upgrade a Storehouse"), "says when there is too little room")
 	towns.tier = 5
-	town.set_keep(townx, 1.0)
-	check(town.state(townh).contains("keeps too much"), "or when the Export holds it all back")
+	# one link brings a Forge its ore and its coal
+	var fx := Lab.new()
+	fx.hall = 8
+	var fs: Dictionary = fx.add("store", Vector2.ZERO)
+	fs.tier = 9
+	fx.stock = {"copper_ore": 10.0, "iron_ore": 900.0, "charcoal": 900.0}
+	var ff: Dictionary = fx.add("smelter", Vector2(0, 300))
+	fx.link(ff, fs)
+	check(fx.link(fs, ff) != null and ff.kind == "iron_smelter" and fx.ore_of(ff) == "iron_ore", "a Storehouse brings the Forge the ore there is most of")
+	fx.solve()
+	check(fx.links.size() == 2 and near(fx.run[ff.id], fx.full[ff.id]) and fx.off.charcoal > 0.0, "and the coal over the same link: %s" % fx.state(ff))
+	var fk: Dictionary = fx.add("kiln", Vector2(300, 0))
+	fx.link(fk, ff)
+	fx.solve()
+	check(fx.store_goods(fx.links[1]) == ["iron_ore"], "what another card brings it leaves to that one")
+	var fy := Lab.new()
+	fy.from_dict(JSON.parse_string(JSON.stringify(fx.to_dict())))
+	fy.solve()
+	check(fy.links.size() == 3 and near(fy.run[ff.id], fx.run[ff.id]) and fy.ore_of(fy.node_by_id(ff.id)) == "iron_ore", "a save keeps that")
+	fx.set_good(fs, "copper_ore")
+	fx.solve()
+	check(fx.out_of(fs) == "copper_ore", "it can be set to one good")
 	_straps()
 	_limits()
 	print("DONE fails=", fails)
@@ -409,9 +419,9 @@ func _straps() -> void:
 	f.moved()
 	f.solve()
 	check(f.row(x).size() == 2 and z.kind == "smelter" and f.ore_of(z) == "copper_ore", "Forges with other ores aren't strapped")
-	var e1: Dictionary = f.add("export", Vector2(0, 540))
-	var e2: Dictionary = f.add("export", Vector2(150, 540))
-	check(f.row(e1).size() == 1 and f.row(e2).size() == 1, "nor are Exports, which each send their own good")
+	var e1: Dictionary = f.add("store", Vector2(0, 540))
+	var e2: Dictionary = f.add("store", Vector2(150, 540))
+	check(f.row(e1).size() == 1 and f.row(e2).size() == 1, "nor are Storehouses, which can each send something else")
 	# any board: strapping never makes more than the cards can do
 	var off := []
 	for seed_ in 40:
@@ -441,6 +451,8 @@ func _straps() -> void:
 				if absf(r.gets(n, t) - r.run[n.id] * r.takes(n)[t]) > maxf(r.gets(n, t), 0.05) * 0.001:
 					off.append([seed_, n.kind, "gets", r.gets(n, t), "uses", r.run[n.id] * r.takes(n)[t]])
 		for l in r.links:
+			if Lab.is_store(r.node_by_id(l.a).kind):
+				continue
 			used[r._good(l)] = used.get(r._good(l), 0.0) + r.carry[l.id]
 		for t in made:
 			if absf(made[t] - used.get(t, 0.0)) > made[t] * 0.001 + 1e-6:
@@ -457,8 +469,8 @@ func _tangle(from: int, to: int) -> void:
 		for good in Lab.ITEMS:
 			g.stock[good] = [0.0, 50.0, 1.0e9][g.rng.randi_range(0, 2)]
 		for i in 12:
-			var ex: Dictionary = g.add("export", Vector2.ZERO)
-			ex.good = ["", "all", Lab.ITEMS.keys()[g.rng.randi_range(0, Lab.ITEMS.size() - 1)]][g.rng.randi_range(0, 2)]
+			var ex: Dictionary = g.add("store", Vector2.ZERO)
+			ex.good = ["all", "all", Lab.ITEMS.keys()[g.rng.randi_range(0, Lab.ITEMS.size() - 1)]][g.rng.randi_range(0, 2)]
 			ex.keep = [0.0, 0.5, 1.0][g.rng.randi_range(0, 2)]
 		for id in Lab.CARDS:
 			for i in g.rng.randi_range(1, 2):
@@ -473,7 +485,7 @@ func _tangle(from: int, to: int) -> void:
 			for l in g.links:
 				if l.a == n.id:
 					out += g.carry[l.id]
-			if not Lab.is_sink(n.kind) and not Lab.is_export(n.kind) and (out > g.run[n.id] * 1.001 + 1e-6 or out > g.full[n.id] * 1.001):
+			if not Lab.is_sink(n.kind) and (out > g.run[n.id] * 1.001 + 1e-6 or out > g.full[n.id] * 1.001):
 				check(false, "seed %d %s sends more than it makes" % [seed_, n.kind])
 			for i in g.takes(n):
 				var in_ := 0.0
@@ -517,9 +529,9 @@ func _tangle(from: int, to: int) -> void:
 			if not near(g.into.get(good, 0.0) - g.off.get(good, 0.0), moved[good]):
 				check(false, "seed %d the pile of %s doesn't add up" % [seed_, good])
 			if g.stock[good] == 0.0 and moved[good] < -0.001:
-				check(false, "seed %d an empty pile of %s gives %.3f" % [seed_, good, moved[good]])
+				check(false, "seed %d an empty pile of %s gives %.3f of %.3f" % [seed_, good, moved[good], g.off.get(good, 0.0)])
 			if g.stock[good] == 1.0e9 and moved[good] > maxf(0.05 * g.into.get(good, 0.0), 0.2):
-				check(false, "seed %d a full pile of %s takes %.3f" % [seed_, good, moved[good]])
+				check(false, "seed %d a full pile of %s takes %.3f of %.3f" % [seed_, good, moved[good], g.into.get(good, 0.0)])
 
 
 func _limits() -> void:
@@ -531,7 +543,7 @@ func _limits() -> void:
 		g.stock[k] = 1.0e9
 	var a := g.add("mill", Vector2.ZERO)
 	var far := g.add("farm", Vector2(0, 900))
-	check(g.limit(a) == 3 and g.limit(far) == 6 and g.limit(g.nodes[0]) == Lab.MAX_SIZE, "a limit for each card, none for an Import")
+	check(g.limit(a) == 3 and g.limit(far) == 6 and g.limit(g.nodes[0]) == Lab.MAX_SIZE, "a limit for each card, none for a Storehouse")
 	a.tier = 3
 	check(not g.can_grow(a) and not g.upgrade(a), "a card stops at its limit")
 	g.hall = 5
