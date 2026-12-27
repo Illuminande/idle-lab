@@ -115,6 +115,8 @@ var rate := 0.0          # coins a second
 var into := {}           # good -> how many a second go onto the pile
 var off := {}            # good -> and how many come off it
 var dirty := true
+var _ins := {}           # the first card of a row -> the links that come in, as solve() found them
+var _ins_ok := false
 
 var _by_id := {}
 var _next := 1
@@ -231,14 +233,29 @@ func hall_goods(l: Dictionary) -> Array:
 ## The goods this link brings a card from storage: all it needs and has no other link for.
 func store_goods(l: Dictionary) -> Array:
 	var to: Dictionary = _by_id[l.b]
-	var others := _links_in(to).filter(func(x): return x.id != l.id)
-	return takes(to).keys().filter(func(g):
+	var need := takes(to)
+	var out := []
+	for g in need:
 		if is_forge(to.kind) and ORES.has(g):
-			return l.get("ore", "") == g
-		return not others.any(func(x):
-			if not x.has("all"):
-				return _good(x) == g
-			return g in parts_on(x) if is_mixed(_by_id[x.a].kind) else x.id < l.id))
+			if l.get("ore", "") == g:
+				out.append(g)
+		else:
+			out.append(g)
+	for x in _links_in(to):
+		if out.is_empty():
+			break
+		if x.id == l.id:
+			continue
+		var from: Dictionary = _by_id[x.a]
+		if x.has("all") and not is_mixed(from.kind):
+			if x.id < l.id:   # another Storehouse was first. A Forge's ore stays with the link that has it
+				out = out.filter(func(g): return ORES.has(g) and is_forge(to.kind))
+		elif x.has("all"):
+			var parts: Dictionary = bag_parts(from)
+			out = out.filter(func(g): return not (parts.has(g) and known(g)))
+		else:
+			out.erase(_good(x))
+	return out
 
 
 ## What the Town Hall can have of a good.
@@ -981,9 +998,7 @@ func cant_link(a: Dictionary, b: Dictionary, loading := false) -> String:
 
 ## The ore linked to a Forge, or "".
 func ore_of(n: Dictionary) -> String:
-	for l in links:
-		if not strapped(l.b, n.id):
-			continue
+	for l in _links_in(n):
 		if l.has("all"):
 			if l.has("ore"):
 				return l.ore
@@ -1071,9 +1086,14 @@ static var _paces := {}
 func solve() -> void:
 	_check_hall()
 	dirty = false
+	_ins_ok = false
 	_find_rows()
 	_match_forges()
 	_find_rows()
+	_ins.clear()
+	for l in links:
+		_ins.get_or_add(_rows[l.b][0].id, []).append(l)
+	_ins_ok = true
 	var waits := hall_waits()
 	if _rank.is_empty():
 		for g in ITEMS:
@@ -1083,6 +1103,15 @@ func solve() -> void:
 	_wl.clear()         # the wires: a link that brings more than one good is one for each good
 	_gate.clear()
 	_floors.clear()
+	var room_ := holds()
+	var comes := {}     # the goods something brings to storage
+	for n in nodes:
+		for g in Data.LEFT.get(n.kind, {}):
+			comes[g] = true
+	for l in links:
+		if is_store(_by_id[l.b].kind):
+			for g in parts_on(l) if is_mixed(_by_id[l.a].kind) else [_good(l)]:
+				comes[g] = true
 	for l in links:
 		var from: Dictionary = _by_id[l.a]
 		if is_mixed(from.kind):
@@ -1098,10 +1127,11 @@ func solve() -> void:
 		var to_shop := is_shop(_by_id[l.b].kind)
 		var keep: float = from.keep if to_shop else 0.0   # cards and the Town Hall may use all there is
 		for g in [l.g] if l.has("g") else hall_goods(l) if to_hall else ITEMS.keys() if to_shop else store_goods(l):
-			var gate := _gate_of(g, keep)
+			var side := _side_of(g, keep * room_)
+			var gate := 1 if side > 0 else 2 if side == 0 else 3
 			if keep > 0.0 and keep < 1.0:
-				_floors.get_or_add(g, {})[keep * holds()] = true
-			if l.has("all") and to_shop and (gate == 3 or (gate == 2 and keep == 0.0 and not nodes.any(func(x): return Data.LEFT.get(x.kind, {}).has(g)) and not links.any(func(x): return is_store(_by_id[x.b].kind) and brings(x, g)))):
+				_floors.get_or_add(g, {})[keep * room_] = true
+			if l.has("all") and to_shop and (gate == 3 or (gate == 2 and keep == 0.0 and not comes.has(g))):
 				continue   # nothing to sell of this one
 			_wl.append({"l": l, "g": g, "pile": true})
 			_gate.append(3 if to_hall and waits else gate)
@@ -1261,66 +1291,103 @@ func solve() -> void:
 						for w in outs[i]:
 							drop[g] = drop.get(g, 0.0) + flow[w] * Data.LEFT[order[i].kind][g]
 	# last, from the shops back: every wire carries just what its card uses
-	carry.clear()
-	_got.clear()
-	run.clear()
-	into.clear()
-	off.clear()
-	waste.clear()
-	rate = 0.0
-	for i in range(count_ - 1, -1, -1):
-		var n: Dictionary = order[i]
-		if shop[i]:
-			var left := cap[i]
-			for w in ins[i][0]:
-				flow[w] = minf(left, flow[w])
-				left -= flow[w]
-				rate += flow[w] * price[w] * CARDS[n.kind].pay * (1.0 + fx("pay"))
-			run[n.id] = cap[i] - left
-			continue
-		if store[i]:
-			run[n.id] = 0.0
-			for w in ins[i][0]:
-				into[good_on[w]] = into.get(good_on[w], 0.0) + flow[w]
-				run[n.id] += flow[w]
-			continue
-		var sent := 0.0
-		for w in outs[i]:
-			sent += flow[w]
-		if split[i] != null:
-			sent = _bags_for(n, split[i], flow)
-			for g in split[i]:
-				var lost: float = sent * bag_parts(n)[g]
-				for w in split[i][g]:
-					lost -= flow[w]
-				if lost > sent * 0.002 and known(g):
-					waste.get_or_add(n.id, {})[g] = lost
-		if n.kind == "pile":
-			off[n.good] = sent
-			continue
-		rate -= sent * CARDS[n.kind].get("coin", 0.0)
-		if n.kind == "hall":
-			sent = cap[i]
+	# Cutting a card back changes what storage gets, so this repeats until the two agree.
+	for again in 16:
+		var cut := false
+		carry.clear()
+		_got.clear()
+		run.clear()
+		into.clear()
+		off.clear()
+		waste.clear()
+		rate = 0.0
+		for i in range(count_ - 1, -1, -1):
+			var n: Dictionary = order[i]
+			if shop[i]:
+				var left := cap[i]
+				for w in ins[i][0]:
+					flow[w] = minf(left, flow[w])
+					left -= flow[w]
+					rate += flow[w] * price[w] * CARDS[n.kind].pay * (1.0 + fx("pay"))
+				run[n.id] = cap[i] - left
+				continue
+			if store[i]:
+				run[n.id] = 0.0
+				for w in ins[i][0]:
+					into[good_on[w]] = into.get(good_on[w], 0.0) + flow[w]
+					run[n.id] += flow[w]
+				continue
+			var sent := 0.0
+			for w in outs[i]:
+				sent += flow[w]
+			if split[i] != null:
+				sent = _bags_for(n, split[i], flow)
+				for g in split[i]:
+					var lost: float = sent * bag_parts(n)[g]
+					for w in split[i][g]:
+						lost -= flow[w]
+					if lost > sent * 0.002 and known(g):
+						waste.get_or_add(n.id, {})[g] = lost
+			if n.kind == "pile":
+				off[n.good] = sent
+				continue
+			rate -= sent * CARDS[n.kind].get("coin", 0.0)
+			if n.kind == "hall":
+				sent = cap[i]
+				for g in ins[i].size():
+					var sum := 0.0
+					for w in ins[i][g]:
+						sum += flow[w]
+					sent = minf(sent, sum / need[i][g])
+			if n.kind != "hall":   # it can't make more than its goods allow, so what it sends shrinks too
+				var most := sent
+				for g in ins[i].size():
+					var sum := 0.0
+					for w in ins[i][g]:
+						sum += flow[w]
+					most = minf(most, sum / need[i][g])
+				if most < sent * 0.9995 and sent > 1e-6:
+					cut = true
+					for w in outs[i]:
+						flow[w] *= most / sent
+					for g in waste.get(n.id, {}):
+						waste[n.id][g] *= most / sent
+					sent = most
+			run[n.id] = sent
+			for g in Data.LEFT.get(n.kind, {}):
+				if known(g):
+					into[g] = into.get(g, 0.0) + sent * Data.LEFT[n.kind][g]
 			for g in ins[i].size():
 				var sum := 0.0
 				for w in ins[i][g]:
 					sum += flow[w]
-				sent = minf(sent, sum / need[i][g])
-		run[n.id] = sent
-		for g in Data.LEFT.get(n.kind, {}):
-			if known(g):
-				into[g] = into.get(g, 0.0) + sent * Data.LEFT[n.kind][g]
-		for g in ins[i].size():
-			var sum := 0.0
-			for w in ins[i][g]:
-				sum += flow[w]
-			var trim: float = minf(1.0, sent * need[i][g] / sum) if sum > 0.0 else 0.0
-			for w in ins[i][g]:
-				flow[w] *= trim
-	for k in Data.LEFT:   # what is left behind and finds no room is gone
-		for g in Data.LEFT[k]:
-			if into.has(g) and is_full(g):
-				into[g] = minf(into[g], off.get(g, 0.0))
+				var trim: float = minf(1.0, sent * need[i][g] / sum) if sum > 0.0 else 0.0
+				for w in ins[i][g]:
+					flow[w] *= trim
+		for k in Data.LEFT:   # what is left behind and finds no room is gone
+			for g in Data.LEFT[k]:
+				if into.has(g) and is_full(g):
+					into[g] = minf(into[g], off.get(g, 0.0))
+		if again == 15:
+			break
+		var agree := not cut
+		for g in piles:   # an empty pile gives no more than comes in
+			var short: float = off.get(g, 0.0) - into.get(g, 0.0)
+			if stock.get(g, 0.0) <= 0.001 and short > maxf(0.005 * off[g], 0.0005):
+				agree = false
+				for w in outs[at["pile " + g]]:
+					flow[w] *= into.get(g, 0.0) / off[g]
+		for g in kept:   # and a full one takes no more than goes out
+			var over: float = into.get(g, 0.0) - off.get(g, 0.0)
+			if stuffed[g] and over > maxf(0.005 * into[g], 0.0005):
+				var sum := 0.0
+				for w in kept[g]:
+					sum += flow[w]
+				agree = agree and sum <= 0.0
+				for w in kept[g]:
+					flow[w] *= clampf(1.0 - over / maxf(sum, 1e-12), 0.0, 1.0)
+		if agree:
+			break
 	sold.clear()
 	for l in links:
 		carry[l.id] = 0.0
@@ -1531,6 +1598,8 @@ func gets(n: Dictionary, good: String) -> float:
 
 ## The links that come in to a card or to one strapped to it.
 func _links_in(n: Dictionary) -> Array:
+	if _ins_ok and not dirty:
+		return _ins.get(row(n)[0].id, [])
 	var ids := {}
 	for m in row(n):
 		ids[m.id] = true
