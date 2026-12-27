@@ -1542,7 +1542,7 @@ func _goods() -> void:
 	text(Vector2(24, y), "What should this send out?" if asks else "Your storage", 30, INK, 0, -1, true)
 	text(Vector2(24, y + 36), "Tap one." if asks else "Room for %s of each. Upgrade a Storehouse, or build another, for more." % fmt(lab.holds()), 22, INK, 0, vs.x - 48)
 	y += 62
-	var ks := ITEMS.keys().filter(func(g): return lab.stock.get(g, 0.0) >= 1.0 or lab.into.get(g, 0.0) > 0.0 or lab.off.get(g, 0.0) > 0.0 or (asks and lab.nodes.any(func(n): return CARDS[n.kind].out == g)))
+	var ks := ITEMS.keys().filter(func(g): return lab.stock.get(g, 0.0) >= 1.0 or lab.into.get(g, 0.0) > 0.0 or lab.off.get(g, 0.0) > 0.0 or (asks and not Lab.BAGS.has(g) and lab.known(g) and lab.nodes.any(func(n): return CARDS[n.kind].out == g or Lab.bag_parts(n).has(g))))
 	if asks:
 		ks.push_front("all")
 	if ks.is_empty():

@@ -166,6 +166,7 @@ func run() -> void:
 	await shot("4f_export")
 	await press("pick")
 	await shot("4g_pick")
+	check(m.hits.all(func(h): return h.act != "good" or not m.Lab.BAGS.has(h.arg)) and m.hits.any(func(h): return h.act == "good" and h.arg == "logs"), "only goods that can be stored are listed")
 	await press("good", "planks")
 	check(ex.good == "planks" and m.page == "" and m.chosen == ex.id and not m.wired("store", "carpenter"), "picking another good takes off the link that made no sense")
 	await press("keep", 0.5)
