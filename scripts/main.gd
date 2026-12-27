@@ -574,6 +574,10 @@ func act(what: String, arg = null) -> void:
 				_buzz()
 			else:
 				say("You need %s." % missing(lab.town_asks(arg)), BAD)
+		"skip":
+			lab.guide = -1
+			say("Tutorial skipped.", TEXT)
+			save_game()
 		"undo":
 			undo()
 			_buzz()
@@ -1258,6 +1262,11 @@ func _guide() -> void:
 	var rows := fold(GUIDE[lab.guide], 25, vs.x - 80)
 	for i in rows.size():
 		text(Vector2(40, top() + 67 - (rows.size() - 1) * 16 + i * 32), rows[i], 25, INK)
+	if mode in ["", "button"]:
+		var s := Rect2(vs.x - 206, top() + 112, 190, 60)
+		slip(s)
+		text(Vector2(s.position.x, s.position.y + 38), "Skip tutorial", 23, INK, 1, s.size.x, true)
+		button(s, "skip")
 	if mode != "":
 		return
 	var a := Vector2.INF

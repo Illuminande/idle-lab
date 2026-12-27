@@ -96,6 +96,8 @@ func undo() -> void:
 	var back := Lab.new()
 	back.from_dict(was.lab)
 	back.rng.state = was.luck
+	if lab.guide < 0:
+		back.guide = -1   # a tutorial that is over stays over
 	back.advance(clampf(gone, 0.0, 86400.0), 60.0)
 	back.events.clear()
 	for p in past:
